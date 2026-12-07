@@ -7,7 +7,7 @@ generated and never edited.
 ## What is in this file
 - line 8: guide `website/src/content/guides/http.md`
 - line 266: `docs/reference.md` — 7. HTTP
-- line 620: `docs/reference.md` — 8. Middleware
+- line 626: `docs/reference.md` — 8. Middleware
 
 ---
 
@@ -288,6 +288,12 @@ Request helpers: `path(name)` and `query_text(name)` are `Text` — the one stri
 app names; `path_i64(name)`, `query_i64(name, d)`, `req_query_bool(name, d)` are the numbers
 they stand for. Then `query(name)` (the raw `str`, for a value that may be binary),
 `header(name)`, `cookie(name)`, `req->body`, `req->peer`, `req->request_id`, `req->arena`.
+
+`req`, `path*`, `query` and `body` are the *handler's* names: `req` is not a macro — it is the
+parameter name of the function the route macro generates. A helper a handler calls must use
+`webc_req_current()`; `path()`, `query()` and `body_try()` bind the current request per task,
+so they work there too. `#define req webc_req_current()` is not the fix — it would rewrite the
+route macros' own `Request *req` parameter declarations.
 
 Responses — one spelling each, and `text`/`html` take a C string or a `Text` alike:
 

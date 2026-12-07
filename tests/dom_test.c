@@ -161,4 +161,23 @@ TEST(a_big_keyed_list_renders_and_every_node_has_an_addressable_id) {
   wcomp_destroy(&c);
 }
 
+// W11: a non-`.required` string field can arrive NULL from the database; `text()` prints
+// nothing for it. WC_AS_STR on a NULL `const char *` is {NULL, 0}, and the escapers loop n
+// times, so the NULL is never dereferenced — on the server's markup and the client's text
+// command alike.
+static void null_text_view(WBuild *b) {
+  (void)b;
+  const char *maybe = NULL; // what the database handed back for a NULL column
+  el("span") { text(maybe); text("after"); }
+}
+
+TEST(a_null_text_field_renders_as_nothing) {
+  WComponent c;
+  wcomp_init(&c, nullptr);
+  str html = wcomp_html(&c, null_text_view);
+  ASSERT_STR_CONTAINS(html, "after");
+  ASSERT_TRUE(strstr(wc_test_str(html), "(null)") == nullptr);
+  wcomp_destroy(&c);
+}
+
 TEST_MAIN()

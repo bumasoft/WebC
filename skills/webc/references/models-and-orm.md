@@ -7,8 +7,8 @@ generated and never edited.
 ## What is in this file
 - line 8: guide `website/src/content/guides/models.md`
 - line 326: guide `website/src/content/guides/orm.md`
-- line 695: `docs/reference.md` — 4. Models
-- line 896: `docs/reference.md` — 9. Database
+- line 699: `docs/reference.md` — 4. Models
+- line 900: `docs/reference.md` — 9. Database
 
 ---
 
@@ -364,6 +364,10 @@ static void lookups(str title) {
 The field name is checked against the model's descriptor, and the value is always a bound parameter:
 the clause is built from the field, never from a string you typed. `db_by(db, Todo, "id", 3)` is the
 same call on a handle you own (a test, a second database).
+
+A `Vec(T)` is `{ desc, at, n, cap, arena }` — the element array is `at`. A hand-built vector in a
+test uses `.at`; `.items` is not a field, and the compiler's field-designator error names none of
+the five.
 
 A string literal goes through `str_lit()`, because `_Generic` does not decay an array — the reference
 [§9a](../reference/database.html) has the long version of why.

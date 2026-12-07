@@ -6,7 +6,7 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/live.md`
-- line 238: `docs/reference.md` — 13. The browser bridge
+- line 240: `docs/reference.md` — 13. The browser bridge
 
 ---
 
@@ -237,6 +237,8 @@ per process, which is the right granularity for presence.
 
 - Reference [§7d](../reference/http.html) — the stream pattern in full, and `res_sse`.
 - [Redis and the query cache](../guides/data.html) — the layer under the fan-out.
+- [Signals: several pages, one module](../guides/signals.html) — when the stream is one of
+  several pages a single client module serves.
 - `examples/board` — a live kanban with drag and drop, end to end.
 
 

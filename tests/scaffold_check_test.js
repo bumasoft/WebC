@@ -99,6 +99,17 @@ function hasWasi() {
         if (!doctor.out.includes('12 client') && !doctor.out.includes('1 client'))
           fail('web: doctor does not report the client set as the entry');
       }
+
+      // W12: a filter that matches no suite file is not a green run — "0 suites, 0 failing"
+      // reads as success, and the suite that was meant to run never did. (The positive
+      // half — a filter that matches a suite still runs it — is what `webc check` above
+      // exercises unfiltered, and was checked by hand for the filtered form.)
+      if (template === 'fullstack') {
+        const filtered = run(['test', '--filter=zzz_no_such_suite'], dir);
+        if (filtered.ok) fail('fullstack: webc test --filter=<nothing> exited 0');
+        else if (!filtered.out.includes('no suite file matched --filter=zzz_no_such_suite'))
+          fail('fullstack: the unmatched filter did not say so: ' + filtered.out.slice(0, 300));
+      }
     }
     console.log(wasi ? '  ok   web, server and fullstack scaffold clean'
                      : '  ok   server and fullstack scaffold clean (web skipped: no wasi-sdk)');

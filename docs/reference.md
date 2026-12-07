@@ -96,6 +96,12 @@ literal), and a `wc_*_c` name means exactly `const char *`. The conversion is al
 macro — `WC_AS_STR` in, `text_of`/`fmt_s` out — so the fix is mechanical once the error is
 read as "wrong spelling", which is what the third column is for.
 
+One caveat the table cannot show: `WC_AS_STR` converts **at the call, not inside an
+expression**. `fmt()` returns a `Text` and `str_lit()` a `str`, so a ternary that mixes them
+(`cond ? fmt(…) : str_lit(…)`) has no single type for the `_Generic` to see, and clang
+reports the ternary's operands, not the conversion. Keep one vocabulary per expression and
+convert at the call.
+
 `WEBC_STRICT_LIFETIME=1` mprotects a scope arena when it dies, so a `Text` used past
 its scope crashes in development instead of showing yesterday's bytes.
 
@@ -151,6 +157,10 @@ map_str_i64_put(&m, str_lit("a"), 1);   // keys compared by content for str
 The descriptor lives *inside* the vector, so a collection names its element type at
 run time: `json(200, &todos)` needs no model argument, and `for_each` needs no key
 expression. `db_all(Todo)` returns a `VecTodo *` built the same way.
+
+A `Vec(T)` is `{ desc, at, n, cap, arena }` — five fields, and the element array is `at`.
+A hand-built vector in a test uses `.at`; `.items` is not a field, and the compiler says so
+with a field designator error that names none of the five.
 
 **The five primitive collections are prelude types, and `vec_new()` speaks their spelling.**
 `VecI64`, `VecI32`, `VecF64`, `VecStr` and `VecBytes` are declared by the framework,
@@ -519,6 +529,12 @@ Request helpers: `path(name)` and `query_text(name)` are `Text` — the one stri
 app names; `path_i64(name)`, `query_i64(name, d)`, `req_query_bool(name, d)` are the numbers
 they stand for. Then `query(name)` (the raw `str`, for a value that may be binary),
 `header(name)`, `cookie(name)`, `req->body`, `req->peer`, `req->request_id`, `req->arena`.
+
+`req`, `path*`, `query` and `body` are the *handler's* names: `req` is not a macro — it is the
+parameter name of the function the route macro generates. A helper a handler calls must use
+`webc_req_current()`; `path()`, `query()` and `body_try()` bind the current request per task,
+so they work there too. `#define req webc_req_current()` is not the fix — it would rewrite the
+route macros' own `Request *req` parameter declarations.
 
 Responses — one spelling each, and `text`/`html` take a C string or a `Text` alike:
 
@@ -2770,7 +2786,9 @@ el("form") { post_to("/signup");
 `f.prefix = "edit"` gives a second form on the same page its own id space — the thing a
 hand-written field set gets wrong at the second form. `form_field_long(&f, "bio", 6)` is
 the one place a `textarea` is chosen, because that is a decision about the page, not about
-the model.
+the model. A field the server sets (`created_at`, `owner_id`) is `.no_form`, not a second
+model: `form_fields()` never draws it and its errors never announce themselves on a form the
+reader cannot fix — and it is still validated, still in JSON and still in SQL.
 
 **`theme`** — tokens, two editions, and the cascade order that makes the first paint right:
 the light block, then `:root[data-theme=dark]`, then `@media (prefers-color-scheme:dark)`

@@ -2483,7 +2483,7 @@ static int cmd_test(TestArgs ta) {
     }
   }
 
-  int failures = 0, ran = 0;
+  int failures = 0, ran = 0, matched = 0; // matched: suite files the --filter named
   struct dirent *e;
   mkdirs(".webc/tests");
   // the accumulated JSON, when `--json` asked for it
@@ -2497,6 +2497,7 @@ static int cmd_test(TestArgs ta) {
     // a file filter narrows which suites are even built: `webc test --filter=json`
     // must not spend a second compiling the other fifteen
     if (ta.filter && !strstr(e->d_name, ta.filter)) continue;
+    matched++;
     if (ta.list) {
       printf("%s\n", e->d_name);
       continue;
@@ -2599,11 +2600,21 @@ static int cmd_test(TestArgs ta) {
     char path[128];
     snprintf(path, sizeof path, "tests/%s", *js);
     if (!path_exists(path)) continue;
+    // the filter narrows the JS suites the same way it narrows the C ones: a filter that
+    // matches nothing must not look like a green run
+    if (ta.filter && !strstr(*js, ta.filter)) continue;
+    matched++;
     printf("\033[1m== %s\033[0m\n", *js);
     ran++;
     char cmd[256];
     snprintf(cmd, sizeof cmd, "node tests/%s", *js);
     if (system(cmd) != 0) failures++;
+  }
+  // A filter that matched no suite file is not a green run: "0 suites, 0 failing" reads as
+  // success, and the suite that was meant to run never did. Say so and exit non-zero.
+  if (ta.filter && matched == 0) {
+    fprintf(stderr, "webc: no suite file matched --filter=%s\n", ta.filter);
+    return 1;
   }
   if (ta.json) {
     printf("{\"tests\":[%s],\"suites\":%d,\"failing\":%d,\"ok\":%s}\n", buf_cstr(&suites_json),

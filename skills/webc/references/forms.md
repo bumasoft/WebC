@@ -6,7 +6,7 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/forms.md`
-- line 208: `docs/reference.md` — 5. JSON and forms
+- line 213: `docs/reference.md` — 5. JSON and forms
 
 ---
 
@@ -85,6 +85,9 @@ view(SignupPage, WForm *f) {          // the form is the view's context
 - `form_field_long(f, "bio", 6)` is the one place a `textarea` is chosen, because rows is a
   decision about the page, not about the model.
 - Adding a field to the struct adds a field to the form, with its label and its rules.
+- A field the server sets (`created_at`, `owner_id`) is `.no_form`, not a second model:
+  `form_fields()` never draws it, its errors never announce themselves on a form the reader
+  cannot fix — and it is still validated, still in JSON and still in SQL.
 
 The handler that renders it builds the form around the draft it is validating:
 
@@ -208,6 +211,8 @@ the ARIA is in the component, not in each app.
 - Reference [§5 JSON and forms](../reference/json-and-forms.html), and the `form` module in
   [§12 The shelf](../reference/frontend-dom-and-ssr.html).
 - [Models](../guides/models.html) — the declaration these inputs come from.
+- [Signals: several pages, one module](../guides/signals.html) — which page a form lives on,
+  and what the client module mounts there.
 
 
 <!-- docs/reference.md: 5. JSON and forms -->

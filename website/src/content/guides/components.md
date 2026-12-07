@@ -26,6 +26,10 @@ view(Felt) {
 the framework's own headers need the prototype to call the part from a header-declared view, and the
 macro keeps the two in step.
 
+A model's string field is a `Text` (`const char *`), and a field that is not `.required` can arrive
+NULL from the database — `text()` prints nothing for it: `WC_AS_STR` on a NULL pointer is an empty
+`str`, and the escapers loop the length, so the NULL is never dereferenced. No guard needed.
+
 ## The problem a part does not solve
 
 ```c

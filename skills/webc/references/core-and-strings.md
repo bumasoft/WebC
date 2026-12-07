@@ -7,7 +7,7 @@ generated and never edited.
 ## What is in this file
 - line 10: `docs/reference.md` — 1. House rules
 - line 26: `docs/reference.md` — 2. Core
-- line 122: `docs/reference.md` — 3. Collections
+- line 128: `docs/reference.md` — 3. Collections
 
 ---
 
@@ -86,6 +86,12 @@ literal), and a `wc_*_c` name means exactly `const char *`. The conversion is al
 macro — `WC_AS_STR` in, `text_of`/`fmt_s` out — so the fix is mechanical once the error is
 read as "wrong spelling", which is what the third column is for.
 
+One caveat the table cannot show: `WC_AS_STR` converts **at the call, not inside an
+expression**. `fmt()` returns a `Text` and `str_lit()` a `str`, so a ternary that mixes them
+(`cond ? fmt(…) : str_lit(…)`) has no single type for the `_Generic` to see, and clang
+reports the ternary's operands, not the conversion. Keep one vocabulary per expression and
+convert at the call.
+
 `WEBC_STRICT_LIFETIME=1` mprotects a scope arena when it dies, so a `Text` used past
 its scope crashes in development instead of showing yesterday's bytes.
 
@@ -143,6 +149,10 @@ map_str_i64_put(&m, str_lit("a"), 1);   // keys compared by content for str
 The descriptor lives *inside* the vector, so a collection names its element type at
 run time: `json(200, &todos)` needs no model argument, and `for_each` needs no key
 expression. `db_all(Todo)` returns a `VecTodo *` built the same way.
+
+A `Vec(T)` is `{ desc, at, n, cap, arena }` — five fields, and the element array is `at`.
+A hand-built vector in a test uses `.at`; `.items` is not a field, and the compiler says so
+with a field designator error that names none of the five.
 
 **The five primitive collections are prelude types, and `vec_new()` speaks their spelling.**
 `VecI64`, `VecI32`, `VecF64`, `VecStr` and `VecBytes` are declared by the framework,

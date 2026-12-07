@@ -16,6 +16,14 @@ version may change the surface, and `api.txt` is the diff to read when it does.
   the board's synchronous pattern is legal), and the wasm glue says so once at runtime when the
   open is hidden behind a branch the walk cannot follow — by the first user event, so the
   canonical patterns are already open and stay quiet.
+- **`.no_form` keeps a server-managed field out of a model-drawn form** (W5). `form_fields()`
+  never draws a `.no_form` field and its errors never announce themselves on a form the reader
+  cannot fix — and the field is still validated, still in JSON and still in SQL. A field the
+  server sets (`created_at`, `owner_id`) is `.no_form`, not a second model kept in sync by hand.
+- **`webc test --filter=X` that matches no suite file fails** (W12). It used to print "0 suites,
+  0 failing" and exit 0 — a summary that reads as success while the suite that was meant to run
+  never did. It now says `webc: no suite file matched --filter=X` and exits 1; the filter also
+  narrows the JS suites the way it always narrowed the C ones.
 
 ### Fixed
 
@@ -49,6 +57,18 @@ version may change the surface, and `api.txt` is the diff to read when it does.
 - The live guide states the pair at the top of the client section ("`live_connect` declares,
   `live_open` subscribes; both, or neither"), keeps `on_ready` as the canonical pattern, and
   documents the bridge's redirect-as-error behaviour (W4, W8).
+- A new "Several pages, one module" section in the signals guide: the `self_path()` mount
+  switch, what hydration covers per page, the boot `data` fetch on every page, and the `bind`
+  vs `bind_soft` rule (W6). Cross-linked from the live and forms guides.
+- `req`, `path*`, `query` and `body` are documented as the *handler's* names: a helper uses
+  `webc_req_current()`, and `#define req` is not the fix (W7).
+- The core/strings section says `WC_AS_STR` converts at the call, not inside an expression —
+  keep one string vocabulary per expression (W9).
+- The collections section and the ORM guide name the five `Vec(T)` fields: a hand-built vector
+  in a test uses `.at` (W10).
+- The components guide says a non-`.required` string field can arrive NULL from the database
+  and `text()` prints nothing for it — pinned by a dom test (W11, correction C2: `wc_text_str`
+  was already NULL-safe).
 - `data/.webc-secret` is documented as dev-only state (C1): the dev loop writes it on first
   boot and restarts reuse it, so a session survives a dev restart; it never ships, and
   deleting it mid-project rotates every dev session. (Report finding #8 — "dev restart

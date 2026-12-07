@@ -236,6 +236,7 @@ static inline void wc_form_fields(WForm *f) {
   for (i32 i = 0; i < f->m->n; i++) {
     const WField *wf = &f->m->fields[i];
     if (wf->kind == WK_MODEL || wf->kind == WK_VEC) continue; // a nested row is the app's
+    if (wf->q.no_form) continue; // the server sets it: the reader has nothing to say about it
     if (wf->q.pk) {
       if (WC_KIND_IS_TEXT(wf->kind))
         el("input") {
@@ -264,6 +265,10 @@ static inline void wc_form_errors(WForm *f) {
     class_("form-errors");
     attr("role", "alert");
     for (i32 i = 0; i < f->errs.n; i++) {
+      // a server-set field never announces an error the reader cannot fix: it is not on the
+      // form, so its complaint belongs in the log, not in a list of things to correct
+      const WField *wf_err = wc_form_field_of(f->m, f->errs.items[i].field.p);
+      if (wf_err && wf_err->q.no_form) continue;
       el("li") {
         el("a") {
           // the summary's link goes to the field it names, which is why the id prefix is

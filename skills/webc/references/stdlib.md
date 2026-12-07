@@ -362,7 +362,9 @@ el("form") { post_to("/signup");
 `f.prefix = "edit"` gives a second form on the same page its own id space — the thing a
 hand-written field set gets wrong at the second form. `form_field_long(&f, "bio", 6)` is
 the one place a `textarea` is chosen, because that is a decision about the page, not about
-the model.
+the model. A field the server sets (`created_at`, `owner_id`) is `.no_form`, not a second
+model: `form_fields()` never draws it and its errors never announce themselves on a form the
+reader cannot fix — and it is still validated, still in JSON and still in SQL.
 
 **`theme`** — tokens, two editions, and the cascade order that makes the first paint right:
 the light block, then `:root[data-theme=dark]`, then `@media (prefers-color-scheme:dark)`

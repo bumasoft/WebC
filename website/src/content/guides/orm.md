@@ -32,6 +32,10 @@ The field name is checked against the model's descriptor, and the value is alway
 the clause is built from the field, never from a string you typed. `db_by(db, Todo, "id", 3)` is the
 same call on a handle you own (a test, a second database).
 
+A `Vec(T)` is `{ desc, at, n, cap, arena }` — the element array is `at`. A hand-built vector in a
+test uses `.at`; `.items` is not a field, and the compiler's field-designator error names none of
+the five.
+
 A string literal goes through `str_lit()`, because `_Generic` does not decay an array — the reference
 [§9a](../reference/database.html) has the long version of why.
 

@@ -222,6 +222,11 @@ TEST_MAIN()
 - **`server` vs `shared`.** `db_*`, `req`, `path*`, `query`, `body`, and the `upload`,
   `mail`, `jobs`, `limits`, `pwa` headers are server-half only. A shared file that calls
   them fails to compile and the reason is the half, not the name.
+- **`req`, `path*`, `query`, `body` are the *handler's* names.** `req` is not a macro — it is
+  the parameter name of the function the route macro generates, so a helper a handler calls
+  must use `webc_req_current()` / `path_i64()` / `query()` / `body_try()`: the macros bind
+  the current request per task. `#define req webc_req_current()` is not the fix — it would
+  rewrite the route macros' own `Request *req` parameter declarations.
 - **`on_click` is a client-half name.** A view compiled for the server cannot call it;
   use `named("hook")` in the view and `bind("hook", "click", act)` in the client half
   (the scaffold's list does exactly this).

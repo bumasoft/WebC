@@ -39,6 +39,9 @@ typedef struct WQual {
   bool unique;
   bool default_false;
   bool no_json;       // never serialised (secrets stay in)
+  bool no_form;       // never drawn by form_fields(); still validated, still in JSON and SQL
+                      // — a field the server sets (created_at, owner_id) is .no_form, not a
+                      // second model kept in sync by hand
   bool json_array;    // Vec fields: array of scalars
   bool sensitive;     // redacted by the logger
   i32  max, min;      // string length bounds (0 = unset)

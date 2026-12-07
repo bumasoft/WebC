@@ -51,6 +51,10 @@ static inline bool werrs_ok(const WErrs *e) { return e->n == 0; }
 // `.null` is only for an integer column (0 is the value this side spells NULL), and
 // it contradicts `.required` and `.pk`: a field that may be absent cannot also be
 // mandatory, and a primary key that could be NULL is not one.
+//
+// `.no_form` keeps a server-managed field (created_at, owner_id) out of every form the
+// model draws: it is still validated, still in JSON and SQL — it is simply not the
+// reader's to set. A field the server sets is `.no_form`, not a second model.
 #define WC_FIELD_I(id, FT, ...)                                                \
   static_assert(WC_KIND_##FT == WK_STR || WC_KIND_##FT == WK_TEXT ||          \
                     (WC_QUAL(__VA_ARGS__).min == 0 && WC_QUAL(__VA_ARGS__).max == 0), \

@@ -6,9 +6,9 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/signals.md`
-- line 200: guide `website/src/content/guides/components.md`
-- line 438: `docs/reference.md` — 11. Signals
-- line 706: `docs/reference.md` — 12. DOM and SSR
+- line 258: guide `website/src/content/guides/components.md`
+- line 500: `docs/reference.md` — 11. Signals
+- line 768: `docs/reference.md` — 12. DOM and SSR
 
 ---
 
@@ -189,6 +189,64 @@ Keyed lists (`for_each`) reuse nodes by key rather than by position, which is wh
 cheap and keeps focus in the right input. See [Parts and components](../guides/components.html) for
 the function-shaped pieces.
 
+## Several pages, one module
+
+Every example so far is one view per app. A real app has pages, and the client module decides per
+load which view to mount and whether to open a stream. The switch is `self_path()` — the address
+the document was rendered at:
+
+```c
+// src/client.c — the client half: one module, several pages
+#include <webc/web.h>
+#include <webc/host.h>
+#include <webc/live.h>
+
+WEBC_MODEL(Item, (id, i64, .pk = true), (name, Text))
+Vec(Item)
+
+static VecItem g_items;
+
+view(Pantry) {
+  el("main") {
+    el("h1") { text("Pantry"); }
+    el("ul") { for_each(it, g_items) { el("li") { text(it->name); } } }
+  }
+}
+
+action(subscribe) { live_open(); }
+
+static void pantry_doc(str json) { (void)json; }
+
+client_main {
+  str path = self_path();
+  if (str_eq_c(path, "/pantry")) {
+    live_connect("/api/pantry/stream", "doc", pantry_doc);
+    mount(Pantry, "#root");
+    on_ready(subscribe);            // the stream opens after the first batch is in
+  }
+  return 0;
+}
+```
+
+Four consequences, each of which cost an hour to discover:
+
+- **Hydration applies only to the page whose view is mounted.** The server rendered every page;
+  the module takes over the one it mounts. A page the switch skips stays server markup — which is
+  what you want for a page with no interactivity, and what breaks if the mounted view is not the
+  one the server rendered.
+- **The boot `data` fetch runs on every page**, even where the module ignores it. The shell's
+  `boot.data` is one URL for the whole app: either accept the wasted round trip on the pages that
+  do not need a seed, or ship without `boot.data` and let those pages read their state from the
+  stream or from an action.
+- **`bind()` names that exist on no page must be `bind_soft`.** A bind to a hook the mounted view
+  does not carry is an error on the page that does not have it; `bind_soft` says "this one is
+  conditional" and the check keeps its hands off.
+- **Actions and state are per module, not per page.** A signal declared at file scope exists on
+  every page the module loads; the rewind rules and `state_own` still apply.
+
+See [Live](../guides/live.html) for the stream side of the same switch and
+[Forms](../guides/forms.html) for the form side.
+
 ## Gotchas worth knowing before they bite
 
 - **`class_()` replaces the attribute.** A second `class_()` on the same element is not additive:
@@ -232,6 +290,10 @@ view(Felt) {
 `PART(Name, (arg, Type), …)` declares the prototype; the definition follows. That is not ceremony —
 the framework's own headers need the prototype to call the part from a header-declared view, and the
 macro keeps the two in step.
+
+A model's string field is a `Text` (`const char *`), and a field that is not `.required` can arrive
+NULL from the database — `text()` prints nothing for it: `WC_AS_STR` on a NULL pointer is an empty
+`str`, and the escapers loop the length, so the NULL is never dereferenced. No guard needed.
 
 ## The problem a part does not solve
 
@@ -1455,7 +1517,9 @@ el("form") { post_to("/signup");
 `f.prefix = "edit"` gives a second form on the same page its own id space — the thing a
 hand-written field set gets wrong at the second form. `form_field_long(&f, "bio", 6)` is
 the one place a `textarea` is chosen, because that is a decision about the page, not about
-the model.
+the model. A field the server sets (`created_at`, `owner_id`) is `.no_form`, not a second
+model: `form_fields()` never draws it and its errors never announce themselves on a form the
+reader cannot fix — and it is still validated, still in JSON and still in SQL.
 
 **`theme`** — tokens, two editions, and the cascade order that makes the first paint right:
 the light block, then `:root[data-theme=dark]`, then `@media (prefers-color-scheme:dark)`

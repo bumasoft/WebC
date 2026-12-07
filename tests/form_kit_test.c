@@ -155,4 +155,52 @@ TEST(the_label_is_the_identifier_said_out_loud) {
   ASSERT_STR_EQ(form_label("URL_path"), "URL path");
 }
 
+// W5: a field the server sets (created_at, owner_id) is `.no_form`, not a second model kept
+// in sync by hand. It is never drawn by form_fields(), never announces an error the reader
+// cannot fix — and it is still validated, still in JSON and SQL.
+WEBC_MODEL(Posted,
+           (id, i64, .pk = true),
+           (title, str, .required = true),
+           (created_at, Text, .no_form = true))
+
+static Posted g_posted;
+
+static void posted_fields(WBuild *b) {
+  (void)b;
+  WForm f;
+  form_init(&f, Posted_modelof(), &g_posted);
+  form_fields(&f);
+}
+
+static void posted_errors(WBuild *b) {
+  (void)b;
+  WForm f;
+  form_init(&f, Posted_modelof(), &g_posted);
+  f.submitted = true;
+  werrs_add(&f.errs, str_lit("title"), str_lit("needs a title"));
+  werrs_add(&f.errs, str_lit("created_at"), str_lit("a server-set complaint"));
+  form_fields(&f);
+  form_errors(&f);
+}
+
+TEST(a_server_set_field_is_drawn_by_no_form) {
+  memset(&g_posted, 0, sizeof g_posted);
+  g_posted.title = str_lit("the last ferry");
+  g_posted.created_at = "2026-12-07";
+  str cmds = render_cmds(posted_fields);
+  ASSERT_TRUE(str_contains(cmds, str_lit("name title")));
+  ASSERT_FALSE(str_contains(cmds, str_lit("created_at"))); // the server sets it: not the reader's
+  // …and it is still in the wire shape: JSON carries it
+  str json = model_to_json(wc_arena_get(), Posted_modelof(), &g_posted);
+  ASSERT_TRUE(str_contains(json, str_lit("created_at")));
+  // …and still validated: a bad *other* field is still refused
+  Posted bad = {.title = str_lit("")};
+  WErrs errs = {0};
+  ASSERT_FALSE(model_validate(Posted_modelof(), &bad, &errs));
+  // a server-set field's error never announces itself on a form the reader cannot fix
+  str ecmds = render_cmds(posted_errors);
+  ASSERT_TRUE(str_contains(ecmds, str_lit("needs a title")));
+  ASSERT_FALSE(str_contains(ecmds, str_lit("a server-set complaint")));
+}
+
 TEST_MAIN()
