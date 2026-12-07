@@ -74,7 +74,7 @@ view(WithSection, RelCtx *c) {
     const RelStory *st;
     each(st, c->stories) {
       el("li") {
-        text("%s in ", st->title);
+        text("%.*s in ", (int)st->title.n, st->title.p);
         const RelSection *sec = ref(RelStory, st, section);
         text("%s", sec ? sec->name.p : "(none)");
       }

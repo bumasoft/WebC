@@ -6,8 +6,8 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/deploy.md`
-- line 198: `docs/reference.md` — 15. Ops
-- line 234: `docs/reference.md` — 16. Limits and deviations
+- line 202: `docs/reference.md` — 15. Ops
+- line 238: `docs/reference.md` — 16. Limits and deviations
 
 ---
 
@@ -100,6 +100,10 @@ WEBC_QUERY_CACHE=1
 
 A secret that is missing in production is a refusal to start, not a random key per boot — the failure
 mode of the latter is sessions that log everyone out on every deploy.
+
+`data/.webc-secret` is dev-only state the dev loop writes on first boot; it never ships. If a
+checkout has one, it is a leftover from a dev run — do not deploy it, and do not delete it
+mid-project unless you mean to rotate every dev session.
 
 ## Health, metrics, and looking inside
 

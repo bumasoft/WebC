@@ -54,12 +54,17 @@ and turns a panicking handler into a failed test rather than a dead binary.
 | `ASSERT_STATUS(r, 303)` | the status and nothing else |
 | `ASSERT_HEADER(r, "Location", "/notes")` | a header by name, **case-insensitively** |
 | `ASSERT_REDIRECT(r, "/notes")` | a 302/303/307 *and* the `Location` |
-| `ASSERT_DB_ONE(Todo, title, "hello")` / `ASSERT_DB_ONE_I64(Todo, done, 1)` | the row a mutation should have written |
+| `ASSERT_DB_ONE(Todo, title, str_lit("hello"))` / `ASSERT_DB_ONE_I64(Todo, done, 1)` | the row a mutation should have written — the value is a `str`, so a bare literal will not compile |
 | `ASSERT_DB_COUNT(Todo, 1)` | how many rows the table has |
 
 The HTML assertions parse the response with a real selector engine, so a test can pin structure
 (`main > ul > li.todo`) rather than a substring of the markup — and it keeps passing when the
 whitespace changes.
+
+Every assertion macro evaluates its arguments **at most once**: the inline form is the documented
+pattern, and it must not run the mutation twice —
+`ASSERT_REDIRECT(tc_post_form_at(c, "/notes", Note, &n), "/notes")` posts once, not once per
+read of the argument.
 
 ## Requests with more than a path
 
@@ -128,6 +133,10 @@ TEST_SETUP(boot);
 `TEST_SETUP(fn)` and `TEST_TEARDOWN(fn)` run once per file, around every test in it. The framework
 owns `webc_boot()` and `main()`, so an app puts its setup in a `webc_boot` of its own only when the
 default is not enough — and then the suite calls the same function against a scratch database.
+
+If your app uses sessions, either set `WEBC_SECRET` in `TEST_SETUP` (the accounts example does)
+or rely on the persisted fallback: the runner resets the app arena between tests, and a secret
+born there did not survive the reset in 0.1.x — it is kept in an arena of its own now.
 
 ## Subtests
 

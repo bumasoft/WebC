@@ -7,6 +7,34 @@ version may change the surface, and `api.txt` is the diff to read when it does.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`ASSERT_REDIRECT` evaluated its argument twice** (W1). The documented inline form
+  `ASSERT_REDIRECT(tc_post_form_at(c, "/notes", Note, &n), "/notes")` ran the POST twice —
+  the macro read `(res_)` once for the status and again for the `Location`. The response is
+  now stored in a local before it is read. The same audit found and fixed the shape in
+  `ASSERT_HEADER_COUNT`, `ASSERT_DB_COUNT`, `ASSERT_DB_ONE`, `ASSERT_DB_ONE_I64`,
+  `ASSERT_HTML_NUMBER`, `ASSERT_HTML_NUMBER_AT` and `ASSERT_PTR_EQ`; the rule is now written
+  down: *assertion macros evaluate their arguments at most once*.
+- **The random session secret lived in the arena the test runner resets** (W2). With
+  `WEBC_SECRET` unset, the fallback secret was allocated from the app arena, which
+  `wc_test_run` resets between tests — a cookie signed in one test era failed verification
+  in the next. The secret (file-backed, dev-generated and production-random alike) now lives
+  in a dedicated arena that is never reset.
+- **`ASSERT_DB_ONE` could not be written without a warning or an error** (W3). It formatted
+  the value with `%s` while the filter needs a `str`; a bare literal did not compile and
+  `str_lit("…")` warned. The message now goes through `wc_test_str`, and the testing guide's
+  table shows the `str_lit` form.
+
+### Documentation
+
+- `data/.webc-secret` is documented as dev-only state (C1): the dev loop writes it on first
+  boot and restarts reuse it, so a session survives a dev restart; it never ships, and
+  deleting it mid-project rotates every dev session. (Report finding #8 — "dev restart
+  invalidates sessions" — was re-tested and withdrawn: the secret was always stable.)
+- The testing guide says what to do about sessions in `TEST_SETUP` (W2), and the reference's
+  testing section carries the at-most-once rule (W1).
+
 ## [0.1.0] — 2026-11-18
 
 The first release: a C23 framework for full-stack web work, compiled to a static binary, with one

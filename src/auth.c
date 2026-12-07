@@ -112,6 +112,16 @@ bool auth_verify(const char *stored, const char *password) {
 static str g_secret;
 static WMutex g_secret_mu = WEBC_MUTEX_INIT;
 
+// The secret must outlive the app arena: the test runner resets that arena between tests
+// (src/test.c), and a secret born there is overwritten by the next test's first allocation —
+// a cookie signed in one test era then fails verification in the next. A dedicated arena,
+// never reset, is the framework's answer for state that lives for the whole process.
+static Arena *g_secret_arena(void) {
+  static Arena *a;
+  if (!a) a = arena_new_labeled(64 * 1024, "auth-secret");
+  return a;
+}
+
 void auth_secret_set(str secret) {
   wmutex_lock(&g_secret_mu);
   g_secret = secret;
@@ -145,12 +155,12 @@ str auth_secret(void) {
       char buf[80];
       if (f && fgets(buf, sizeof buf, f) && *buf && *buf != '\n') {
         buf[strcspn(buf, "\r\n")] = 0;
-        g_secret = str_lit(persist(buf));
+        g_secret = str_lit(arena_strdup(g_secret_arena(), buf));
         from_file = true;
       }
       if (f) fclose(f);
       if (!from_file && dev && *dev) {
-        str fresh = crypto_random_hex(wc_app_arena(), 32);
+        str fresh = crypto_random_hex(g_secret_arena(), 32);
         FILE *out = fopen("data/.webc-secret", "w");
         if (out) {
           fprintf(out, "%.*s\n", (int)fresh.n, fresh.p);
@@ -160,7 +170,7 @@ str auth_secret(void) {
         }
       }
       if (!from_file) {
-        g_secret = crypto_random_hex(wc_app_arena(), 32);
+        g_secret = crypto_random_hex(g_secret_arena(), 32);
         log_write(LOG_WARN,
                   "WEBC_SECRET is not set: sessions will not survive a restart", nullptr, 0);
       }

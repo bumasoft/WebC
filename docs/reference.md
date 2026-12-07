@@ -1730,6 +1730,11 @@ a test pins), `WEBC_SECRET`, the dev loop's `data/.webc-secret` file, then a ran
 per-process secret **with a `LOG_WARN` that sessions will not survive a restart**.
 `auth_secret_set` is also the only way to make cookies from two processes agree.
 
+`data/.webc-secret` is dev-only state: the dev loop writes it on first boot and every restart
+reuses it, so a session signed before a restart is still accepted after one. It is not a
+production secret — ship `WEBC_SECRET` instead — and it is not disposable state either:
+deleting it mid-project silently rotates every dev session.
+
 `examples/accounts` is the worked app (signup, login, logout, a guarded page, and a test
 suite that mints the cookie and sends it back); the guide is
 [the accounts guide](../website/src/content/guides/auth.md).
@@ -3961,7 +3966,10 @@ TEST(creates_an_account) {
   `ASSERT_FEQ`, `ASSERT_STR_EQ` (a `str`/`Buf`/`Response`/C string against a literal),
   `ASSERT_STR` (two of them), `ASSERT_STR_CONTAINS`, `ASSERT_MEM_EQ`,
   `ASSERT_NULL/NOT_NULL`, `ASSERT_OK/ERR/ERR_KIND` (anything with `.ok`).
-  An assertion records a failure and **continues**, like go's `t.Error`.
+  An assertion records a failure and **continues**, like go's `t.Error`. Every assertion macro
+  evaluates its arguments **at most once**: the inline form is the documented pattern, so
+  `ASSERT_REDIRECT(tc_post_form_at(c, "/notes", Note, &n), "/notes")` runs the POST once,
+  not once per read of the argument.
 - **Responses**: pass one straight to `ASSERT_STR_CONTAINS(r, "…")`, and read a header
   by name: `ASSERT_STATUS(r, 303)`, `ASSERT_HEADER(r, "Location", "/")`,
   `ASSERT_HEADER_CONTAINS(r, "Set-Cookie", "HttpOnly")`,

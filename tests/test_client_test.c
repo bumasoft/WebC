@@ -194,4 +194,19 @@ TEST(redirects_are_asserted_whole) {
   webc_use_reset();
 }
 
+// The inline form is the documented pattern (the skill prints it, getting-started.md uses it),
+// so the assertion must run the mutation exactly once: on 0.1.0 `ASSERT_REDIRECT` read its
+// argument twice and the POST ran twice — the second insert collided with the unique slug and
+// answered 500, and the failure pointed at the view, not the macro.
+TEST(the_redirect_assertion_runs_the_mutation_once) {
+  schema();
+  routes();
+  TestClient c = test_client();
+  BlogPost p = {.slug = "once-only", .title = "Once"};
+  ASSERT_REDIRECT(tc_post_form_at(c, "/client/posts", BlogPost, &p), "/client/posts");
+  ASSERT_DB_COUNT(BlogPost, 1); // fails on 0.1.0: the POST ran twice
+  webc_router_reset();
+  webc_use_reset();
+}
+
 TEST_MAIN()

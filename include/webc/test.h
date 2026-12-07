@@ -110,11 +110,13 @@ static inline str wc_test_res_header(Response r, const char *name) {
 // HTTP and a real bug, and counting them is the only way to see it from here.
 #define ASSERT_HEADER_COUNT(res_, name_, want_)                                \
   __extension__({                                                              \
+    Response wc_r_ = (res_);                       /* once: a call must not run twice */ \
+    const char *wc_name_ = (name_);                                            \
     i32 wc_n_ = 0;                                                             \
-    for (i32 wc_i_ = 0; wc_i_ < (res_).nheaders; wc_i_++)                       \
-      if (wc_test_ieq_c((res_).headers[wc_i_].name, (name_))) wc_n_++;          \
+    for (i32 wc_i_ = 0; wc_i_ < wc_r_.nheaders; wc_i_++)                       \
+      if (wc_test_ieq_c(wc_r_.headers[wc_i_].name, wc_name_)) wc_n_++;          \
     wc_test_expect(wc_n_ == (want_), __FILE__, __LINE__,                        \
-                   "%s[%s]: got %d header(s), want %d", #res_, (name_), wc_n_,     \
+                   "%s[%s]: got %d header(s), want %d", #res_, wc_name_, wc_n_,     \
                    (int)(want_));                                              \
   })
 // `webc test --macros` has listed this one for as long as the list has existed, and it was
@@ -310,16 +312,20 @@ static inline Response wc_tc_post_model(TestClient *c, const char *path, const W
   wc_tc_send(&(c_), "POST", (path_), "application/json", (body_))
 
 // The assertion every POST test wants, and that every app was writing by hand: the status is
-// a redirect *and* it points where the test says.
+// a redirect *and* it points where the test says. The response is stored once: the documented
+// inline form `ASSERT_REDIRECT(tc_post_form_at(...), "/notes")` must run the POST once, not
+// once per read of the argument.
 #define ASSERT_REDIRECT(res_, location_)                                              \
   __extension__({                                                                     \
-    i32 wc_st_ = (res_).status;                                                       \
-    str wc_loc_ = wc_test_res_header((res_), "location");                             \
+    Response wc_r_ = (res_);                       /* once: a call must not run twice */ \
+    str wc_want_ = WC_TEST_VIEW((location_));                                          \
+    i32 wc_st_ = wc_r_.status;                                                        \
+    str wc_loc_ = wc_test_res_header(wc_r_, "location");                              \
     wc_test_expect(wc_st_ == 302 || wc_st_ == 303 || wc_st_ == 307, __FILE__, __LINE__, \
                    "%s: status %d, want a redirect (302/303/307)", #res_, wc_st_);    \
-    wc_test_expect(str_eq_c(wc_loc_, (location_)), __FILE__, __LINE__,                \
+    wc_test_expect(str_eq(wc_loc_, wc_want_), __FILE__, __LINE__,                   \
                    "%s: Location \"%s\", want \"%s\"", #res_, wc_test_str(wc_loc_),   \
-                   (location_));                                                      \
+                   wc_test_str(wc_want_));                                            \
   })
 
 // The other half of a mutation test: the row it should have written. `ASSERT_DB_ONE` takes a
@@ -328,27 +334,32 @@ static inline Response wc_tc_post_model(TestClient *c, const char *path, const W
 #define ASSERT_DB_COUNT(T_, want_)                                                    \
   __extension__({                                                                     \
     i64 wc_n_ = db_count(T_);                                                          \
-    wc_test_expect(wc_n_ == (i64)(want_), __FILE__, __LINE__,                          \
+    i64 wc_w_ = (i64)(want_);                       /* once: a call must not run twice */ \
+    wc_test_expect(wc_n_ == wc_w_, __FILE__, __LINE__,                                 \
                    #T_ ": got %lld row(s), want %lld", (long long)wc_n_,               \
-                   (long long)(want_));                                               \
+                   (long long)wc_w_);                                                 \
   })
+// The value is stored once and printed with wc_test_str: a `str` field is not a C string, so
+// `%s` on it is a -Wformat warning, and a bare literal is not a `str` at all.
 #define ASSERT_DB_ONE(T_, f_, v_)                                                     \
   __extension__({                                                                     \
     WWhere wc_w_;                                                                     \
     ww_init(&wc_w_, wc_arena_get());                                                  \
-    ww_eq_str(&wc_w_, T_, f_, (v_));                                                  \
+    str wc_v_ = (v_);                                                                 \
+    ww_eq_str(&wc_w_, T_, f_, wc_v_);                                                 \
     void *wc_row_ = db_one(db_default(), T_, &wc_w_);                                 \
     wc_test_expect(wc_row_ != nullptr, __FILE__, __LINE__,                            \
-                   #T_ " has no row with ." #f_ " = \"%s\"", (v_));                   \
+                   #T_ " has no row with ." #f_ " = \"%s\"", wc_test_str(wc_v_));     \
   })
 #define ASSERT_DB_ONE_I64(T_, f_, v_)                                                 \
   __extension__({                                                                     \
     WWhere wc_w_;                                                                     \
     ww_init(&wc_w_, wc_arena_get());                                                  \
-    ww_eq_i64(&wc_w_, T_, f_, (v_));                                                  \
+    i64 wc_v_ = (v_);                                                                 \
+    ww_eq_i64(&wc_w_, T_, f_, wc_v_);                                                 \
     void *wc_row_ = db_one(db_default(), T_, &wc_w_);                                 \
     wc_test_expect(wc_row_ != nullptr, __FILE__, __LINE__,                            \
-                   #T_ " has no row with ." #f_ " = %lld", (long long)(v_));          \
+                   #T_ " has no row with ." #f_ " = %lld", (long long)wc_v_);         \
   })
 
 // ---------------------------------------------------------------- JSON and HTML
@@ -468,13 +479,15 @@ str wc_ld_block(str html);   // the first ld+json payload, as JSON text; null wh
 //   ASSERT_HTML_NUMBER(html, ".card.ruin b", 96.3);
 #define ASSERT_HTML_NUMBER(res_, sel_, want_)                                                  \
   __extension__({                                                                              \
-    f64 wc_num_ = wc_html_number_at(WC_TEST_VIEW((res_)), (sel_));                             \
+    str wc_view_ = WC_TEST_VIEW((res_));                     /* once: a call must not run twice */ \
+    const char *wc_sel_ = (sel_);                                                              \
+    f64 wc_num_ = wc_html_number_at(wc_view_, wc_sel_);                                        \
     f64 wc_want_ = (f64)(want_);                                                               \
     bool wc_ok_ = !__builtin_isnan(wc_num_) && !__builtin_isnan(wc_want_) &&                                       \
                   (wc_num_ > wc_want_ ? wc_num_ - wc_want_ < 1e-6 : wc_want_ - wc_num_ < 1e-6);\
     wc_test_expect(wc_ok_, __FILE__, __LINE__, "%s \"%s\" number: got %s, want %g", #res_,      \
-                   (sel_), __builtin_isnan(wc_num_) ? "(no number)" : wc_test_str(wc_html_text_at(        \
-                               WC_TEST_VIEW((res_)), (sel_))),                                 \
+                   wc_sel_, __builtin_isnan(wc_num_) ? "(no number)" : wc_test_str(wc_html_text_at( \
+                               wc_view_, wc_sel_)),                                            \
                    wc_want_);                                                                  \
   })
 
@@ -489,15 +502,17 @@ str wc_ld_block(str html);   // the first ld+json payload, as JSON text; null wh
 // means instead of walking bytes.
 #define ASSERT_HTML_NUMBER_AT(res_, row_sel_, row_, cell_sel_, cell_, want_)                   \
   __extension__({                                                                              \
+    int wc_row_n_ = (int)(row_);                                     /* once: a call must not run twice */ \
+    int wc_cell_n_ = (int)(cell_);                                                             \
     char wc_sel_[256];                                                                         \
     snprintf(wc_sel_, sizeof wc_sel_, "%s:nth-child(%d) %s:nth-child(%d)", (row_sel_),          \
-             (int)(row_), (cell_sel_), (int)(cell_));                                          \
+             wc_row_n_, (cell_sel_), wc_cell_n_);                                              \
     f64 wc_num_ = wc_html_number_at(WC_TEST_VIEW((res_)), wc_sel_);                            \
     f64 wc_want_ = (f64)(want_);                                                               \
     bool wc_ok_ = !__builtin_isnan(wc_num_) && (wc_num_ > wc_want_ ? wc_num_ - wc_want_ < 1e-6 \
                                                                    : wc_want_ - wc_num_ < 1e-6);\
     wc_test_expect(wc_ok_, __FILE__, __LINE__, "%s row %d \"%s\": got %g, want %g", #res_,      \
-                   (int)(row_), wc_sel_, wc_num_, wc_want_);                                   \
+                   wc_row_n_, wc_sel_, wc_num_, wc_want_);                                     \
   })
 #define ASSERT_HTML_ATTR(res_, sel_, name_, want_)                                             \
   __extension__({                                                                              \
@@ -587,6 +602,11 @@ void wc_test_boot(void);
 // ---------------------------------------------------------------- assertions
 // Every assertion records a failure and continues, like go's t.Error. Use
 // FAIL() when the test cannot sensibly go on, or SKIP() to stop it.
+//
+// The rule every assertion macro follows: it evaluates its arguments at most once.
+// An inline call — `ASSERT_REDIRECT(tc_post_form_at(c, "/notes", Note, &n), "/notes")`
+// is the documented pattern — must run the mutation once, not once per read of the
+// argument, so each argument is stored in a local before it is used.
 
 #define ASSERT(cond_)                                                          \
   wc_test_expect(!!(cond_), __FILE__, __LINE__, "want %s", #cond_)
@@ -660,9 +680,12 @@ void wc_test_boot(void);
 #define ASSERT_NULL(p_)                                                        \
   wc_test_expect((p_) == nullptr, __FILE__, __LINE__, "%s is not NULL", #p_)
 #define ASSERT_PTR_EQ(a_, b_)                                                  \
-  wc_test_expect((const void *)(a_) == (const void *)(b_), __FILE__, __LINE__, \
-                 "%s == %s: got %p, want %p", #a_, #b_, (const void *)(a_),    \
-                 (const void *)(b_))
+  __extension__({                                                              \
+    const void *wc_a_ = (const void *)(a_);                  /* once: a call must not run twice */ \
+    const void *wc_b_ = (const void *)(b_);                                    \
+    wc_test_expect(wc_a_ == wc_b_, __FILE__, __LINE__,                         \
+                   "%s == %s: got %p, want %p", #a_, #b_, wc_a_, wc_b_);       \
+  })
 // ASSERT_PANICS(body) passes when `body` raises a panic and the panic is caught
 // here (the runner has a frame per test, so a panic never leaves the suite).
 #define ASSERT_PANICS(body_)                                                   \

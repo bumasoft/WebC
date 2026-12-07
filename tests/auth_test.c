@@ -74,4 +74,48 @@ TEST(a_tampered_or_foreign_session_is_rejected) {
   arena_destroy(a);
 }
 
+// The fallback secret must survive the runner's arena reset between tests: the runner resets
+// the app arena after every test (src/test.c), and a secret born there is overwritten by the
+// next test's first allocation — a cookie signed in one test era then fails verification in
+// the next. No WEBC_SECRET in the environment: that is the point. The runner files tests in
+// source order, so the first test boots the secret and the second proves it survived the
+// reset; if the order ever changed, the second test's guard keeps it sane, but the cross-era
+// check only bites when the booting test ran first.
+static char g_saved_secret[80];
+static size_t g_saved_secret_n;
+
+TEST(the_fallback_secret_is_booted_once) {
+  unsetenv("WEBC_SECRET");
+  str s = auth_secret();
+  ASSERT_EQ(s.n, 64); // 32 random bytes, hex
+  g_saved_secret_n = s.n;
+  memcpy(g_saved_secret, s.p, s.n);
+}
+
+TEST(the_fallback_secret_survives_the_arena_reset) {
+  if (g_saved_secret_n == 0) { // this test ran first; boot and save for the pair
+    unsetenv("WEBC_SECRET");
+    str s0 = auth_secret();
+    g_saved_secret_n = s0.n;
+    memcpy(g_saved_secret, s0.p, s0.n);
+  }
+  // Whatever the runner allocates since the last test reuses the reset arena; if the secret
+  // was born there, its bytes are gone by now.
+  char *junk = arena_alloc(wc_arena_get(), 16384);
+  memset(junk, 'X', 16384);
+  str s = auth_secret();
+  ASSERT_EQ(s.n, 64);
+  ASSERT(s.n == g_saved_secret_n && memcmp(s.p, g_saved_secret, s.n) == 0);
+  // and a cookie signed with the first test's secret still verifies against whatever
+  // auth_secret() returns now — the cross-era check the report lost an hour to
+  Arena *a = arena_new(8192);
+  Response res = res_empty(200);
+  auth_set_session(&res, (str){g_saved_secret, g_saved_secret_n}, 4242);
+  str value = session_value(&res);
+  i64 uid = 0;
+  ASSERT(session_uid(a, s, value, &uid));
+  ASSERT_EQ(uid, 4242);
+  arena_destroy(a);
+}
+
 TEST_MAIN()

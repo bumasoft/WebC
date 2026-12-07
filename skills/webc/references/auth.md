@@ -272,6 +272,11 @@ a test pins), `WEBC_SECRET`, the dev loop's `data/.webc-secret` file, then a ran
 per-process secret **with a `LOG_WARN` that sessions will not survive a restart**.
 `auth_secret_set` is also the only way to make cookies from two processes agree.
 
+`data/.webc-secret` is dev-only state: the dev loop writes it on first boot and every restart
+reuses it, so a session signed before a restart is still accepted after one. It is not a
+production secret — ship `WEBC_SECRET` instead — and it is not disposable state either:
+deleting it mid-project silently rotates every dev session.
+
 `examples/accounts` is the worked app (signup, login, logout, a guarded page, and a test
 suite that mints the cookie and sends it back); the guide is
 [the accounts guide](../website/src/content/guides/auth.md).
