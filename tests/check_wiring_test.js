@@ -62,6 +62,7 @@ client_main {
   on_key("mata+k", pal_open);            // the modifier no bridge knows
   bind_field("destination", reroute);    // the view says "dest"
   bind("tick", "click", bump);
+  live_connect("/live/shelf", "doc", nullptr); // declared, never opened: the stream stays shut
   return 0;
 }
 `);
@@ -140,6 +141,7 @@ void the_bar(WBuild *b) {
       ['a signal written and never read', 'the leftover tick bump'],
       ['a live binding on a page-wide signal inside a list', 'the one value every row shows'],
       ['is called 2 times in the_picker()', 'a part that keeps state, called twice in one position'],
+      ['live link declared but never opened', 'the live link the client declares but never opens'],
     ];
     // …and the fix it names is the declaration that makes them differ — one note, for the
     // page-wide declaration, and none for the `state_own` beside it in the same list
@@ -206,6 +208,8 @@ client_main {
   bind("row", "click", pick);
   bind_field("dest", field_dest);
   for (long long i = 0; i < 3; i++) bind(row_hook(i), "click", tab_pick);
+  live_connect("/live/shelf", "doc", nullptr); // declared …
+  live_open();                              // … and opened: the pair is the rule
   return 0;
 }
 `);
@@ -214,8 +218,11 @@ client_main {
       cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (!clean.includes('clean')) fail('the clean fixture is not clean:\n' + clean);
+    // …and the live pair is the rule: declared and opened is quiet, declared alone is not
+    if (clean.includes('never opened'))
+      fail('a live link that is opened was still reported as never opened:\n' + clean);
     console.log('  ok   nine bugs named, prose is not a wiring, the list note names state_own, the',
-                'component note counts call sites, clean fixture clean');
+                'component note counts call sites, the live pair is the rule, clean fixture clean');
   } catch (e) {
     fail('the CLI run itself failed: ' + (e.stderr || e.message).slice(0, 400));
   } finally {

@@ -50,6 +50,12 @@ that function with the app's arena in it — which is how the board was written 
 
 ## The client side
 
+`live_connect` declares, `live_open` subscribes — **both, or neither**. A file that declares a
+link and never opens it is a silent no-op: no console error, no server request, the page simply
+never updates. `webc check` names the plain omission, and the bridge says so at runtime when the
+open is hidden behind a branch. The canonical pattern is the one below: open from `on_ready`, so
+the stream starts after the first batch is in the document.
+
 ```c
 // src/client.c — the other half of the same room
 #include <webc/web.h>
@@ -91,6 +97,10 @@ client_main {
 
 One link per page is the rule: a second stream is a second reconnect loop and a second generation
 pair. A page that needs two rooms has one screen too many.
+
+A guarded route answers an expired session with a redirect; the bridge reports it as an error, not
+as a page — an action whose session has expired settles with `redirected to /login (session
+expired?)` instead of quietly settling with the login HTML.
 
 ## Frames and generations
 

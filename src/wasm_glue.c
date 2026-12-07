@@ -6,6 +6,7 @@
 // JS side never touches a signal.
 #include <webc/web.h>
 #include <webc/js.h> // wc_cb_arena_enter/leave: every bridge callback owns an arena
+#include <webc/live.h> // wc_live_never_opened: the runtime backstop for the live-link rule
 
 #ifdef __wasm__
 
@@ -381,6 +382,21 @@ __attribute__((export_name("webc_dispatch"))) void webc_dispatch(i32 id, const c
   Arena *prev = wc_cb_arena_enter("event");
   dispatch_inner(id, event, event_len, payload, payload_len);
   wc_cb_arena_leave(prev);
+  // A live link declared but never opened is a page that silently never updates: the
+  // static check catches the plain omission, this catches the open hidden behind a branch
+  // that never runs. By the first user event the ready slots have fired, so the canonical
+  // patterns (live_open() in client_main, or in action(subscribe) + on_ready) are already
+  // open and say nothing. Once, in the framework's voice: stderr reaches the console
+  // through the bridge's fd_write, and log.c stays out of the wasm set.
+  if (wc_live_never_opened()) {
+    static bool warned;
+    if (!warned) {
+      warned = true;
+      fprintf(stderr,
+              "live link declared but never opened: live_connect() declares, "
+              "live_open() subscribes — the stream will not start\n");
+    }
+  }
 }
 
 // A page driving the app by name (`WebC.dispatch("theme")`): find the element the view

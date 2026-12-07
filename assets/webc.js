@@ -211,6 +211,19 @@ const WEBC = (() => {
     try {
       const r = await fetch(url, Object.assign({ headers: { accept: 'application/json' } },
                                                init || {}, ctrl ? { signal: ctrl.signal } : {}));
+      // A guarded route answers an expired session with a redirect, and fetch follows it by
+      // default: the login page comes back 200 text/html, r.ok is true, and the action's
+      // decoder gets a page where it expected JSON — the click looks like it did nothing.
+      // Report the redirect as the error it is, naming where it landed.
+      if (r.redirected) {
+        let to = '', from = '';
+        try { to = new URL(r.url).pathname; } catch (e) {}
+        try { from = new URL(url, location.href).pathname; } catch (e) {}
+        if (to !== from) {
+          settle(id, '', 'redirected to ' + to + ' (session expired?)');
+          return;
+        }
+      }
       const text = await r.text();
       if (!r.ok) {
         let msg = 'HTTP ' + r.status;

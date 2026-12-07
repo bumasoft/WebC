@@ -664,6 +664,47 @@ pending.push((async () => {
   delete globalThis.webcField;
 })());
 
+pending.push((async () => {
+  // The silent failure this kills: an action on an expired session got a 303 to /login,
+  // fetch followed it, the login page came back 200 text/html and r.ok was true — the slot
+  // settled with HTML the app's decoder could not parse, and the click looked like it did
+  // nothing. The bridge reports the redirect as the error it is, naming where it landed.
+  console.log('bridge: a redirect from a guarded route is an error, not a page');
+  const doc = new Document();
+  doc.documentElement = new Node_(doc, 1, 'html');
+  const root = new Node_(doc, 1, 'div');
+  doc.byId.set('root', root);
+  const calls = [];
+  // The hooks of the blocks above are still live (their fetches settle in a microtask), so
+  // this one wraps them instead of replacing them: the settles of the blocks above still
+  // reach their own hooks through the wrapper. The fetch stub goes back synchronously —
+  // WEBC.apply calls fetch synchronously, and nothing after that line needs a stub — while
+  // the recv hook stays until the settles have run.
+  const realRecv = globalThis.webcNetRecv;
+  const wrapper = (id, text, err) => {
+    calls.push({ fn: 'recv', id, body: text, err });
+    if (realRecv) realRecv(id, text, err);
+  };
+  globalThis.webcNetRecv = wrapper;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true, status: 200, redirected: true, url: 'http://x/login',
+    text: async () => '<html>log in</html>',
+  });
+  WEBC.hydrate(root, ['mount 0 replace #root', 'create 1 0 button'].join('\n') + '\n');
+  WEBC.apply('net-get 11 /pantry/1/toggle\n');
+  globalThis.fetch = realFetch; // fetch was called synchronously; hand the stub back now
+  await new Promise((r) => setTimeout(r, 0));
+  // the settles ran through the wrapper above; hand the hook back — or leave it deleted if
+  // the block above already took it down
+  if (globalThis.webcNetRecv === wrapper) globalThis.webcNetRecv = realRecv;
+  const got = calls.filter((c) => c.fn === 'recv' && c.id === 11).pop();
+  ok(!!got, 'the slot settled');
+  ok(got && got.err && got.err.includes('/login'),
+     'with the redirect named as an error: ' + (got && got.err));
+  ok(got && !got.body, 'and no page where the JSON was expected');
+})());
+
 Promise.all(pending).then(() => {
   console.log(failures ? `\n${failures} failing` : '\nall bridge tests passed');
   process.exit(failures ? 1 : 0);

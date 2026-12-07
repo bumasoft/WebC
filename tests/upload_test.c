@@ -38,7 +38,7 @@ POST("/probe/upload") {
   UploadPolicy pol = {.dir = "/tmp/webc-upload-test", .max_bytes = 1 << 20};
   Upload up = upload_take(req, "cv", &pol);
   if (!up.ok) return res_error(422, "bad_upload", up.why);
-  return res_text(200, fmt("saved %s (%zu bytes)", up.name, up.bytes));
+  return res_text(200, fmt("saved %.*s (%zu bytes)", (int)up.name.n, up.name.p, up.bytes));
 }
 
 TEST(an_upload_without_a_body_call_first_still_works) {

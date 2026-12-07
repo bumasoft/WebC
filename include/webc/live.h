@@ -164,6 +164,10 @@ void wc_live_connect(const char *url, const char *event, void (*doc)(str json));
 // head count appear (`live_presence(here)` names the state a view already reads).
 void wc_live_presence_slot(Wn *node);
 void wc_live_open(void); // from on_ready: subscribe to the link live_connect() declared
+// The runtime backstop's question: a link declared and never opened. True after
+// live_connect() until live_open() runs — the glue warns once, after the first user event,
+// because by then the ready slots have fired and the canonical patterns are already open.
+bool wc_live_never_opened(void);
 #define live_connect(url_, event_, doc_) wc_live_connect((url_), (event_), (doc_))
 #define live_presence(N_) wc_live_presence_slot(&N_##_node)
 #define live_open() wc_live_open()

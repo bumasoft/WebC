@@ -189,6 +189,8 @@ void wc_live_pump(Response *r, void *ctx) {
 // lets a test drive a live link in-process instead of mocking one.
 static WLiveLink g_link;
 static WLive *g_handle;
+static bool g_link_declared; // wc_live_connect ran: the app wants a stream
+static bool g_link_opened;   // wc_live_open ran: the stream is subscribed
 
 // The stream carries two kinds of frame: a presence count, and the app's document. The wrapper
 // is what makes one event name do both without a second bridge verb.
@@ -225,6 +227,7 @@ void wc_live_connect(const char *url, const char *event, void (*doc)(str json)) 
   g_link.url = url;
   g_link.event = event && *event ? event : "doc";
   g_link.doc = doc;
+  g_link_declared = true;
   g_handle = res_live(&(WLiveCfg){
       .url = str_lit(url),
       .event = str_lit(g_link.event),
@@ -236,5 +239,12 @@ void wc_live_connect(const char *url, const char *event, void (*doc)(str json)) 
 void wc_live_presence_slot(Wn *node) { g_link.presence = node; }
 
 void wc_live_open(void) {
+  g_link_opened = true;
   if (g_handle) res_live_open(g_handle);
 }
+
+// The runtime backstop for the check's live-link rule: a link declared and never opened is
+// a page that silently never updates. The glue asks this after the first user event — by
+// then the ready slots have fired, so the canonical patterns (live_open() in client_main,
+// or in action(subscribe) + on_ready) are already open and say nothing.
+bool wc_live_never_opened(void) { return g_link_declared && !g_link_opened; }

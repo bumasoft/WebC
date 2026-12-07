@@ -7,6 +7,16 @@ version may change the surface, and `api.txt` is the diff to read when it does.
 
 ## [Unreleased]
 
+### Added
+
+- **`webc check` names a live link that is declared but never opened** (W4).
+  `live_connect()` declares, `live_open()` subscribes — omit the second and the stream never
+  starts, with no console error, no server request and no diagnostic. The consistency walk now
+  notes a client file that calls `live_connect(` without `live_open(` (a note, not an error:
+  the board's synchronous pattern is legal), and the wasm glue says so once at runtime when the
+  open is hidden behind a branch the walk cannot follow — by the first user event, so the
+  canonical patterns are already open and stay quiet.
+
 ### Fixed
 
 - **`ASSERT_REDIRECT` evaluated its argument twice** (W1). The documented inline form
@@ -25,9 +35,20 @@ version may change the surface, and `api.txt` is the diff to read when it does.
   the value with `%s` while the filter needs a `str`; a bare literal did not compile and
   `str_lit("…")` warned. The message now goes through `wc_test_str`, and the testing guide's
   table shows the `str_lit` form.
+- **A client action on an expired session failed silently and looked like success** (W8, the
+  corrected finding that replaces report #8). `webc_post()` goes through the bridge's
+  `fetchSlot`, which uses default `fetch` semantics: a 303 from an auth-guarded route is
+  followed, the login page comes back `200 text/html`, `r.ok` is true, and the slot settles
+  with the login HTML as the "result" — the app's decoder fails, keeps the old state, and the
+  click appears to do nothing. `fetchSlot` now reports a followed redirect as the error it is:
+  the slot settles with `redirected to /login (session expired?)`, the shape every app already
+  handles.
 
 ### Documentation
 
+- The live guide states the pair at the top of the client section ("`live_connect` declares,
+  `live_open` subscribes; both, or neither"), keeps `on_ready` as the canonical pattern, and
+  documents the bridge's redirect-as-error behaviour (W4, W8).
 - `data/.webc-secret` is documented as dev-only state (C1): the dev loop writes it on first
   boot and restarts reuse it, so a session survives a dev restart; it never ships, and
   deleting it mid-project rotates every dev session. (Report finding #8 — "dev restart

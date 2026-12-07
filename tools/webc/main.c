@@ -6691,6 +6691,28 @@ static void parts_check(const char *src, Findings *fs) {
     }
 }
 
+// live_connect() declares a live link; live_open() subscribes. A client file that declares
+// and never opens is a silent no-op — the stream never starts, and nothing says so. This is
+// a note, not an error: the board's synchronous pattern (live_open() in client_main) is
+// legal, and so is an open hidden in a branch the walk cannot follow — the runtime backstop
+// in the glue is what catches that one.
+static void live_open_check(const char *path, Findings *fs) {
+  char *text = read_all(path, nullptr);
+  if (!text) return;
+  const char *decl = strstr(text, "live_connect(");
+  if (decl && !strstr(text, "live_open(")) {
+    i32 line = 1;
+    for (const char *p = text; p < decl; p++)
+      if (*p == '\n') line++;
+    finding(fs, false, path, line,
+            "live link declared but never opened: the stream will not start",
+            "live_connect() declares, live_open() subscribes — both, or neither: call "
+            "live_open() (the board example does it in client_main; the live guide uses "
+            "action(subscribe) { live_open(); } with on_ready(subscribe))");
+  }
+  free(text);
+}
+
 static int consistency(const char *src, bool verbose, const Config *cfg, bool styles) {
   static Findings fs_zero;
   Findings fs = fs_zero;
@@ -6736,6 +6758,17 @@ static int consistency(const char *src, bool verbose, const Config *cfg, bool st
   if (styles) styles_check(cfg, &g_wire, &fs);
   signals_check(src, &fs);
   parts_check(src, &fs);
+  // ---- live links: declared but never opened. The client half is the file set that
+  // compiles to wasm; a project without sets keeps it in one `web` file.
+  {
+    Sources cs;
+    if (cfg->has_sets) collect_sources_for((Config *)cfg, &cs, TARGET_CLIENT);
+    else {
+      memset(&cs, 0, sizeof cs);
+      sources_add(&cs, cfg->web);
+    }
+    for (i32 i = 0; i < cs.n; i++) live_open_check(cs.paths[i], &fs);
+  }
   for (i32 i = 0; i < g_wire.keys.n; i++) {
     if (!key_spec_ok(g_wire.keys.v[i]))
       findingf(&fs, true, "src", 0, "an on_key spec the bridge would never match",
