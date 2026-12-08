@@ -122,8 +122,29 @@ static inline const char *wc_form_id(const WForm *f, const WField *wf, const cha
   return out;
 }
 
+// A field whose name says it holds a credential: `password`, `password_confirm`, `Password`.
+// The default has to be the safe one — guessing wrong here puts a typed password in the
+// served HTML in plain text, where the other guess costs a field the wrong keyboard.
+static inline bool wc_form_name_is_secret(Text name) {
+  static const char needle[] = "password";
+  if (!name) return false;
+  for (size_t i = 0; name[i]; i++) {
+    size_t j = 0;
+    while (needle[j] && name[i + j]) {
+      char c = name[i + j];
+      if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+      if (c != needle[j]) break;
+      j++;
+    }
+    if (needle[j] == 0) return true;
+  }
+  return false;
+}
+
 // The `type` attribute a format asks for. A field that says `.format = "email"` is asking
 // for the keyboard, the autofill and the browser's own check, not just a server-side rule.
+// With no `.format`, a field named `password` is still a password: an explicit format wins,
+// and an inferred one is the opposite of surprising.
 static inline const char *wc_form_type(const WField *wf) {
   if (wf->q.format) {
     static const char *const known[] = {"email", "url", "tel", "password", "date", "time",
@@ -133,6 +154,7 @@ static inline const char *wc_form_type(const WField *wf) {
   }
   if (wf->kind == WK_F32 || wf->kind == WK_F64) return "number";
   if (wf->kind >= WK_I8 && wf->kind <= WK_U64) return "number";
+  if (WC_KIND_IS_TEXT(wf->kind) && wc_form_name_is_secret(wf->name)) return "password";
   return "text";
 }
 
@@ -260,7 +282,10 @@ static inline void wc_form_fields(WForm *f) {
 // The summary: one line per bad field, in a live region so a reader who could not see the
 // page change still hears the submission fail. Nothing at all when the form is fine.
 static inline void wc_form_errors(WForm *f) {
-  if (!f || f->errs.n == 0) return;
+  // Through `form_error_count()`, not `f->errs` directly: a form drawn after a refused post
+  // fills its list from the request the first time it is read, and the summary has to see
+  // that list before it decides there is nothing to say.
+  if (!f || form_error_count(f) == 0) return;
   el("ul") {
     class_("form-errors");
     attr("role", "alert");

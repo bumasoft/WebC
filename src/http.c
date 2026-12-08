@@ -437,6 +437,7 @@ WErrRes webc_body_into(void *out, size_t size, const WModel *m, bool as_form) {
   if (!r) return wfail(WEBC_EINVAL, str_lit("no current request"));
   r->body_err_field = (str){"", 0};
   r->body_err_kind = 0;
+  r->body_errs = nullptr; // a body that parses clean leaves no verdict for a form to read
   memset(out, 0, size);
   str body = req_body_str(r);
   WModelParse p = {.ok = true};
@@ -472,6 +473,11 @@ WErrRes webc_body_into(void *out, size_t size, const WModel *m, bool as_form) {
                       (int)errs.items[0].msg.n, errs.items[0].msg.p);
     r->body_err_field = str_dup(r->arena, errs.items[0].field);
     r->body_err_kind = (u8)WEBC_EVALIDATION;
+    // Every field, not only the first: the sentence names one field, and a form has to put a
+    // sentence beside *each* input it drew. The list outlives this frame because the page is
+    // rendered after the handler has already decided to answer 422 (SPEC §5).
+    r->body_errs = arena_zalloc(r->arena, sizeof *r->body_errs);
+    if (r->body_errs) *r->body_errs = errs;
     return wfail(WEBC_EVALIDATION, msg);
   }
   return wok();

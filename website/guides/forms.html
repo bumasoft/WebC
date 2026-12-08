@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -169,31 +170,42 @@
 <h2 id="the-form-that-works">The form that works<a class="h-anchor" href="#the-form-that-works" aria-label="Link to this section">#</a></h2>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/view.c — a form, hand-written, no JavaScript required
 #include &lt;webc/shared.h&gt;
+#include &lt;webc/form.h&gt;
 
 WEBC_MODEL(Note, (id, i64, .pk = true), (body, Text, .required = true))
 
-view(NewNote) {
+view(NewNote, WForm *f) {
   el(&quot;main&quot;) {
     el(&quot;h1&quot;) { text(&quot;Notes&quot;); }
     el(&quot;form&quot;) { post_to(&quot;/notes&quot;);
-      el(&quot;input&quot;) { name(&quot;body&quot;); placeholder(&quot;a note&quot;); required(); }
+      // the id the error summary links to: the prefix is part of the contract
+      el(&quot;input&quot;) { id_(&quot;f-body&quot;); name(&quot;body&quot;);
+                    placeholder(&quot;a note&quot;); required(); }
+      form_errors(f);      // the sentence on the field, when the post was refused
       el(&quot;button&quot;) { text(&quot;Add&quot;); }
     }
   }
 }</code></pre></div>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/server.c — the route that receives it
 #include &lt;webc/server.h&gt;
+#include &lt;webc/form.h&gt;
 
 WEBC_MODEL(Note, (id, i64, .pk = true), (body, Text, .required = true))
+declare_view(NewNote, WForm);
 
 POST(&quot;/notes&quot;) {
-  Note n = body(Note);          // form or JSON, validated by the model
-  db_save(Note, &amp;n);
-  return wc_body_is_form() ? redirect(&quot;/&quot;) : json(201, Note, &amp;n);
+  Note draft = {0};
+  WForm f;
+  form_init(&amp;f, Note_modelof(), &amp;draft);   // ids, labels and bounds, from the model
+  if (!body_try(Note, &amp;draft)) return page_with(422, NewNote, &amp;f);
+  db_save(Note, &amp;draft);
+  return redirect(&quot;/&quot;);
 }</code></pre></div>
-<p><code>body(Note)</code> reads <code>application/x-www-form-urlencoded</code> or JSON, decides by the content type, and validates with the rules the model declared. A failure answers 422 with the field that failed:</p>
+<p>The sanctioned shape for a form handler is <code>form_init</code> → <code>body_try</code> → <code>page_with(422, …)</code>, and each step is there for a reason. <code>body_try</code> parses and validates with the rules the model declared, and <strong>returns false</strong> instead of failing the request, so the handler keeps the page; and it leaves every field that failed on the request, so the form the handler re-renders says what was wrong even though the handler returned before <code>form_submit()</code> ever ran. A refused post comes back as the page again, with the sentence beside the field:</p>
 <div class="code" data-lang="console"><div class="code__bar"><span class="code__lang">console</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-console">$ curl -s -d 'body=' localhost:8080/notes
-{&quot;error&quot;:&quot;invalid_body&quot;,&quot;message&quot;:&quot;body: required&quot;,&quot;status&quot;:422}</code></pre></div>
+…&lt;ul class=&quot;form-errors&quot; role=&quot;alert&quot;&gt;
+     &lt;li&gt;&lt;a href=&quot;#f-body&quot;&gt;Body&lt;/a&gt;: required&lt;/li&gt;
+   &lt;/ul&gt;…</code></pre></div>
 <h2 id="the-form-drawn-from-the-model">The form drawn from the model<a class="h-anchor" href="#the-form-drawn-from-the-model" aria-label="Link to this section">#</a></h2>
 <p>Writing the inputs by hand is fine for two fields. For a model you already declared, <code>form.h</code> draws them — the kind, the bounds, the label and the error all come from one declaration:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/view.c — the same form, drawn from the model that validates it
@@ -212,7 +224,7 @@ view(SignupPage, WForm *f) {          // the form is the view's context
     el(&quot;button&quot;) { type_(&quot;submit&quot;); text(&quot;Sign up&quot;); }
   }
 }</code></pre></div>
-<ul><li><code>f-&gt;prefix = &quot;edit&quot;</code> gives a second form on the same page its own id space — the thing a<p>hand-written field set gets wrong at the second form.</p></li><li><code>form_field_long(f, &quot;bio&quot;, 6)</code> is the one place a <code>textarea</code> is chosen, because rows is a<p>decision about the page, not about the model.</p></li><li>Adding a field to the struct adds a field to the form, with its label and its rules.</li></ul>
+<ul><li><code>f-&gt;prefix = &quot;edit&quot;</code> gives a second form on the same page its own id space — the thing a<p>hand-written field set gets wrong at the second form.</p></li><li><code>form_field_long(f, &quot;bio&quot;, 6)</code> is the one place a <code>textarea</code> is chosen, because rows is a<p>decision about the page, not about the model.</p></li><li>Adding a field to the struct adds a field to the form, with its label and its rules.</li><li>A field the server sets (<code>created_at</code>, <code>owner_id</code>) is <code>.no_form</code>, not a second model:<p><code>form_fields()</code> never draws it, its errors never announce themselves on a form the reader cannot fix — and it is still validated, still in JSON and still in SQL.</p></li><li>A field named <code>password</code> is a password without being told: a text-kind field whose name<p>contains <code>password</code> renders <code>type=&quot;password&quot;</code> with no <code>.format</code> (an explicit <code>.format</code> still wins). The default has to be the safe one — guessing wrong here puts a typed password in the served HTML in plain text, where the other guess costs a field the wrong keyboard.</p></li></ul>
 <p>The handler that renders it builds the form around the draft it is validating:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/server.c — one form, filled from the body, rendered with the errors in place
 #include &lt;webc/server.h&gt;
@@ -235,6 +247,24 @@ POST(&quot;/signup&quot;) {
   db_save(Signup, &amp;draft);
   return redirect(&quot;/welcome&quot;);
 }</code></pre></div>
+<p>Two notes on this shape, because both are questions the fix left open.</p>
+<p>The two <code>if</code>s are the <em>run-both</em> form, and they are not the only one that works: <code>body_try</code> now leaves every failed field on the request, and the form reads them the first time the view asks — so the short-circuiting <code>if (!body_try(Signup, &amp;draft) || !form_submit(&amp;f))</code> guard renders the errors too. Run both, or short-circuit; the 422 page says what was wrong either way.</p>
+<p>And there is no <code>body_form(T)</code> for this path, and there will not be: the name is taken. <code>body_form(T)</code> is the <em>failing</em> form extractor — the sibling of <code>body_json(T)</code>, which fails the request with 422 <code>invalid_form</code> — and a failing extractor is exactly what a form cannot use. <code>body_try(T, &amp;out)</code> is the form's path, and it needed no new name: it returns false instead of failing the request.</p>
+<h2 id="the-same-parse-for-a-json-api">The same parse for a JSON API<a class="h-anchor" href="#the-same-parse-for-a-json-api" aria-label="Link to this section">#</a></h2>
+<p><code>body(T)</code> is the extractor for the API side: it reads JSON or a form post, decides by the content type, and on a failure answers 422 with the field that failed — a flat JSON body:</p>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/api.c — the same model, behind a JSON API
+#include &lt;webc/server.h&gt;
+
+WEBC_MODEL(Note, (id, i64, .pk = true), (body, Text, .required = true))
+
+POST(&quot;/api/notes&quot;) {
+  Note n = body(Note);          // parse + validate, or answer 422 here
+  db_save(Note, &amp;n);
+  return json(201, Note, &amp;n);
+}</code></pre></div>
+<div class="code" data-lang="console"><div class="code__bar"><span class="code__lang">console</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-console">$ curl -s -H 'Content-Type: application/json' -d '{&quot;body&quot;:&quot;&quot;}' localhost:8080/api/notes
+{&quot;error&quot;:&quot;invalid_body&quot;,&quot;message&quot;:&quot;body: required&quot;,&quot;status&quot;:422}</code></pre></div>
+<p>That is right for an API and <strong>wrong for a form</strong>: a browser that filled in a page gets a JSON error body where its page should be. The form's path is the one above — <code>body_try</code>, never <code>body(T)</code>.</p>
 <h2 id="validation-three-ways">Validation, three ways<a class="h-anchor" href="#validation-three-ways" aria-label="Link to this section">#</a></h2>
 <p>The same rules run in three places, from <code>model_validate()</code>:</p>
 <div class="table-wrap"><table><thead><tr><th>Where</th><th>How the user learns</th></tr></thead><tbody><tr><td>the form post</td><td>a 422 and a re-render with <code>form_errors()</code></td></tr><tr><td>the JSON API</td><td>a 422 body naming <code>field</code> and <code>message</code></td></tr><tr><td>the browser half</td><td>the same fields, checked before the request goes out</td></tr></tbody></table></div>
@@ -290,7 +320,7 @@ POST(&quot;/apply&quot;) {
 <h2 id="accessibility-is-part-of-the-form">Accessibility is part of the form<a class="h-anchor" href="#accessibility-is-part-of-the-form" aria-label="Link to this section">#</a></h2>
 <p><code>form_fields()</code> emits a <code>&lt;label&gt;</code> bound by <code>for</code>, an <code>aria-describedby</code> pointing at the error, and the <code>inputmode</code> and <code>autocomplete</code> the field's kind implies. <code>form_errors()</code> puts each message in a live region, so a screen reader hears what changed. <code>overlay.h</code> and <code>keys.h</code> follow the same rule: the ARIA is in the component, not in each app.</p>
 <h2 id="see-also">See also<a class="h-anchor" href="#see-also" aria-label="Link to this section">#</a></h2>
-<ul><li>Reference <a href="../reference/json-and-forms.html">§5 JSON and forms</a>, and the <code>form</code> module in<p><a href="../reference/frontend-dom-and-ssr.html">§12 The shelf</a>.</p></li><li><a href="../guides/models.html">Models</a> — the declaration these inputs come from.</li></ul>
+<ul><li>Reference <a href="../reference/json-and-forms.html">§5 JSON and forms</a>, and the <code>form</code> module in<p><a href="../reference/frontend-dom-and-ssr.html">§12 The shelf</a>.</p></li><li><a href="../guides/models.html">Models</a> — the declaration these inputs come from.</li><li><a href="../guides/signals.html">Signals: several pages, one module</a> — which page a form lives on,<p>and what the client module mounts there.</p></li></ul>
       <footer class="article__foot"><a class="editlink" href="https://github.com/bumasoft/WebC/blob/main/website/src/content/guides/forms.md" target="_blank" rel="noreferrer">Edit this page on GitHub</a></footer>
       <nav class="pager" aria-label="Previous and next">
 <a class="pager__link pager__link--prev" href="../guides/mysql.html"><span class="pager__dir">Previous</span><span class="pager__title">MySQL and MariaDB</span></a>
@@ -304,6 +334,7 @@ POST(&quot;/apply&quot;) {
 <ul>
 <li class="toc__l2"><a href="#the-form-that-works">The form that works</a></li>
 <li class="toc__l2"><a href="#the-form-drawn-from-the-model">The form drawn from the model</a></li>
+<li class="toc__l2"><a href="#the-same-parse-for-a-json-api">The same parse for a JSON API</a></li>
 <li class="toc__l2"><a href="#validation-three-ways">Validation, three ways</a></li>
 <li class="toc__l2"><a href="#enhancing-it">Enhancing it</a></li>
 <li class="toc__l2"><a href="#uploads">Uploads</a></li>

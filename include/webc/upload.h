@@ -97,7 +97,9 @@ static inline bool wc_upload_type_matches(str type, const char *allow) {
   while (semi < type.n && type.p[semi] != ';' && type.p[semi] != ' ') semi++;
   str bare = {.p = type.p, .n = semi};
   if (strcmp(allow, "*") == 0 || strcmp(allow, "*/*") == 0) return true;
-  if (strcmp(allow, bare.p ? allow : allow) == 0 && strlen(allow) == bare.n) return true;
+  // The exact match, and nothing else decides it: a line that compared only *lengths*
+  // (the ternary that read `bare.p ? allow : allow` did) let a same-length stranger —
+  // "text/plain" for "image/jpeg" — straight through the allow list.
   if (bare.n == strlen(allow) && memcmp(bare.p, allow, bare.n) == 0) return true;
   // "image/*" or "video/*": the prefix before the slash is the whole rule
   size_t slash = 0;

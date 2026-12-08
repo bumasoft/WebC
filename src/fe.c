@@ -7,6 +7,7 @@
 #include <webc/log.h>
 #include <webc/fe.h>
 #include <webc/host.h> // webc_later: the yield between chunks of a computed resource
+#include <webc/http.h> // webc_req_current: a form on the server binds to the request it fills
 #include <webc/js.h>   // WJs, the type a host callback is called with
 #include <webc/dom.h>
 #include <webc/relations.h>
@@ -541,6 +542,37 @@ str front_route_param(WPageMatch *m, const char *name) {
 void form_init(WForm *f, const WModel *m, void *obj) {
   if (!f) return;
   *f = (WForm){.m = m, .obj = obj};
+  // On the server the form belongs to the request that is filling it: the draft it validates
+  // is the draft `body_try()` parsed, so the request knows which struct this form is about.
+  // The browser half has no request, and this is a no-op there.
+#ifndef __wasm__
+  // The call itself is guarded, not just its result: webc_req_current() lives in http.c,
+  // which is not in FRONTEND_SRC (the wasm half has no scheduler by design), so an
+  // unguarded call leaves `undefined symbol: webc_req_current` at wasm link time — and
+  // every app's shared view calls form_init, so every client half would fail to build.
+  Request *r = webc_req_current();
+  if (r) r->form_obj = obj;
+#endif
+}
+
+// The validators' answer about a refused post, read once and kept on the form.
+//
+// `body_try()` runs the same validators and returns false, so a handler that answers the
+// failure with `page_with(422, …)` never reaches `form_submit()` — the one caller that fills
+// `f->errs`. The page then re-renders with the submitted values and no error beside a single
+// input, which is a form that says the post was wrong and not how. The errors are therefore
+// read from the request here, at the moment the view asks for one, and the short-circuit
+// stops mattering. `submitted` is the guard: once `form_submit()` has run, the form owns its
+// own list and nothing overwrites it.
+static void form_errs_ensure(WForm *f) {
+#ifndef __wasm__
+  if (!f || f->submitted || f->errs.n > 0 || !f->obj) return;
+  Request *r = webc_req_current();
+  if (!r || !r->body_errs || r->body_errs->n == 0 || r->form_obj != f->obj) return;
+  f->errs = *r->body_errs;
+#else
+  (void)f; // the browser half has no request to pull errors from; same guard as form_init
+#endif
 }
 
 bool form_submit(WForm *f) {
@@ -552,6 +584,7 @@ bool form_submit(WForm *f) {
 
 str form_error(WForm *f, const char *field) {
   if (!f || !field) return (str){0};
+  form_errs_ensure(f);
   size_t n = strlen(field);
   for (i32 i = 0; i < f->errs.n; i++)
     if (f->errs.items[i].field.n == n && memcmp(f->errs.items[i].field.p, field, n) == 0)
@@ -564,6 +597,7 @@ bool form_field_ok(WForm *f, const char *field) {
 }
 
 i32 form_error_count(WForm *f) {
+  form_errs_ensure(f);
   return f ? f->errs.n : 0;
 }
 

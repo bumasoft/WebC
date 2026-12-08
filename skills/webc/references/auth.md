@@ -6,7 +6,7 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/auth.md`
-- line 237: `docs/reference.md` — 10. Auth
+- line 244: `docs/reference.md` — 10. Auth
 
 ---
 
@@ -66,6 +66,12 @@ What matters for an app is that the *hash* is the string in the row, and the pas
 valid until the response is written, which is exactly as long as it is needed, and `db_save` has
 copied it by then.
 
+The form half is already safe, and deliberately so: a text-kind field whose name contains
+`password` renders `type="password"` with no `.format` — the default has to be the safe one,
+because guessing wrong here puts a typed password in the served HTML in plain text, where the other
+guess costs a field the wrong keyboard. An explicit `.format = "password"` still wins; it is just
+redundant now.
+
 ## Signing up, and signing in
 
 ```c
@@ -92,7 +98,8 @@ POST("/signup") {
   }
   Account a = {.email = text_copy(in.email),
                .password_hash = auth_hash(in.password),
-               .created_at = now()};
+               // the ms clock: now() is an RFC3339 Text, and this column is an i64
+               .created_at = time_ms()};
   if (!db_try_save(Account, &a)) {           // a unique email, already taken
     g_error = persist("that email is already registered");
     return page_with(409, Signup, g_error);

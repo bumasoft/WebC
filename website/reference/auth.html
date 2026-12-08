@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -177,6 +178,7 @@ bool ok   = auth_get_session(req, auth_secret(), &amp;uid); // the same, with th
 <p>Two flavours on purpose: a model field and a form value are <code>Text</code> (<code>const char *</code>), so <code>auth_hash</code>/<code>auth_verify</code> are what an app calls; <code>auth_hash_password</code>/<code>_iters</code> take a <code>str</code> for code that already holds a pointer and a length. The stored value is self-describing — <code>pbkdf2-sha256$&lt;iters&gt;$&lt;salt-b64&gt;$&lt;hash-b64&gt;</code>, 16-byte salt, 210 000 iterations by default — so a raised cost is a new hash and an old one still verifies.</p>
 <p>The cookie is <code>&lt;uid&gt;.&lt;expiry&gt;.&lt;hmac&gt;</code>, <code>HttpOnly; SameSite=Lax</code>, named by <code>WEBC_SESSION_COOKIE</code> (<code>&quot;session&quot;</code>), valid <code>WEBC_SESSION_TTL_S</code> (604800) seconds. Signed, not encrypted: the id and the expiry are readable and cannot be changed without breaking the HMAC, which is what makes a session table unnecessary. A deleted account is a lookup that returns nothing, so a handler that uses the id also checks the row.</p>
 <p><code>auth_secret()</code> resolves once per process, first match wins: <code>auth_secret_set(value)</code> (what a test pins), <code>WEBC_SECRET</code>, the dev loop's <code>data/.webc-secret</code> file, then a random per-process secret <strong>with a <code>LOG_WARN</code> that sessions will not survive a restart</strong>. <code>auth_secret_set</code> is also the only way to make cookies from two processes agree.</p>
+<p><code>data/.webc-secret</code> is dev-only state: the dev loop writes it on first boot and every restart reuses it, so a session signed before a restart is still accepted after one. It is not a production secret — ship <code>WEBC_SECRET</code> instead — and it is not disposable state either: deleting it mid-project silently rotates every dev session.</p>
 <p><code>examples/accounts</code> is the worked app (signup, login, logout, a guarded page, and a test suite that mints the cookie and sends it back); the guide is <a href="../guides/auth.html">the accounts guide</a>.</p>
 <hr>
       <footer class="article__foot"><a class="editlink" href="https://github.com/bumasoft/WebC/blob/main/docs/reference.md" target="_blank" rel="noreferrer">Edit this page on GitHub</a></footer>

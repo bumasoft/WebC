@@ -161,6 +161,7 @@ EXAMPLES = [
     ("js", "JS interop", "The seam to JavaScript: `js()`, promises, and calls back the other way."),
     ("stdlib", "Stdlib", "The opt-in shelf: every module on one page."),
     ("board", "Board", "A kanban with live rooms, drag and drop, and a real database."),
+    ("refs", "Refs", "The relation pattern in one shared view: `ref()`/`refs()` links, read on both halves."),
     ("minimal", "Minimal", "The bundle floor: what a page costs when it asks for nothing."),
 ]
 
@@ -246,7 +247,7 @@ def build_pages():
 
     # ---- examples
     add("Examples", "All examples", "examples/index.html", "examples", "",
-        "Eight apps in the repository, each one runnable, each one different.")
+        "Nine apps in the repository, each one runnable, each one different.")
     for slug, title, desc in EXAMPLES:
         add("Examples", title, f"examples/{slug}.html", "example", slug, desc)
 
@@ -538,7 +539,7 @@ def example_page(slug: str) -> tuple[str, list[dict], str]:
 
 def examples_index() -> tuple[str, list[dict], str]:
     out = [
-        '<p class="lede">Eight apps live in the repository. Each builds, each passes its own '
+        '<p class="lede">Nine apps live in the repository. Each builds, each passes its own '
         "tests, and each one is small enough to read in a sitting. They are not toys: the board is "
         "the reference for live rooms and drag-and-drop, the accounts app is the reference for "
         "sessions.</p>",

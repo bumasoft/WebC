@@ -3166,6 +3166,12 @@ bool migrations_apply(WMigrate *m) {
     free(sql);
     applied++;
   }
+  // db_begin pinned a session and tx_end leaves it pinned by design — for a request,
+  // which reuses it. Outside a request nothing will ever release it, and the pool's one
+  // token stays taken for the life of the process: a test that reads the database
+  // directly after a request starves on a connection the migrations were only borrowing.
+  // So the runner gives back what it took.
+  if (!webc_req_current()) db_session_release();
   for (i32 i = 0; i < n; i++)
     free(names[i]);
   if (!m->quiet && !m->dry_run) printf("%d migration(s) applied\n", applied);
@@ -3231,6 +3237,9 @@ bool migrations_apply_embedded(WDB *db, const WMig *migs, i32 n) {
     }
     applied++;
   }
+  // The same debt as the directory form: a session opened outside a request is a
+  // connection the pool will never see again unless the runner returns it.
+  if (!webc_req_current()) db_session_release();
   printf("%d migration(s) applied\n", applied);
   return all_ok;
 }

@@ -1107,7 +1107,7 @@ static bool build_native(Config *c, bool release, const char *outpath) {
     // to say (WEBC_NO_EXPLAIN keeps a nested `webc explain` from saying it twice).
     bool spoken = false;
     if (!getenv("WEBC_NO_EXPLAIN")) {
-      spoken = explain_compiler_output(c->root, second);
+      spoken = explain_compiler_output(c->root, second, true);
       if (spoken) explain_project_rest(c->root, second);
     }
     if (!spoken) fputs(second, stderr);
@@ -1304,7 +1304,29 @@ static const char *src_for_object(const char *obj, const Sources *app, char *buf
 }
 
 // Turn the linker's leftovers into sentences. Returns the number of symbols explained.
-static int explain_link(Buf *log, const Sources *app) {
+// Is this object one of the framework's own (the `fw_` slugs the per-object cache gives
+// them)? Returns the framework source it was compiled from, or null. A framework object
+// that needs a symbol is a framework gap — FRONTEND_SRC is the list of sources the wasm
+// module links — and the message must not blame the app's shared source for it.
+static const char *fw_for_object(const char *obj, const Sources *fw) {
+  const char *base = strrchr(obj, '/');
+  base = base ? base + 1 : obj;
+  size_t bl = strlen(base);
+  if (bl > 2 && !strcmp(base + bl - 2, ".o")) bl -= 2;
+  char stem[600];
+  if (bl >= sizeof stem) return nullptr;
+  memcpy(stem, base, bl);
+  stem[bl] = 0;
+  if (strncmp(stem, "fw_", 3)) return nullptr;
+  for (i32 i = 0; fw && i < fw->n; i++) {
+    char slug[600];
+    obj_slug(slug, sizeof slug, "fw_", fw->paths[i]);
+    if (!strcmp(slug, stem)) return fw->paths[i];
+  }
+  return nullptr;
+}
+
+static int explain_link(Buf *log, const Sources *app, const Sources *fw) {
   if (!log || !log->n) return 0;
   str text = buf_str(log);
   int explained = 0;
@@ -1337,12 +1359,25 @@ static int explain_link(Buf *log, const Sources *app) {
         break;
       }
     const char *where = src_for_object(obj, app, file, sizeof file);
+    const char *fws = where ? nullptr : fw_for_object(obj, fw);
     char symc[256] = {0};
     snprintf(symc, sizeof symc, "%.*s", (int)(sym.n < sizeof symc - 1 ? sym.n : sizeof symc - 1), sym.p);
     const LinkHint *h = nullptr;
     for (const LinkHint *q = kLinkHints; q->prefix; q++)
       if (strncmp(symc, q->prefix, strlen(q->prefix)) == 0) { h = q; break; }
-    if (h)
+    if (fws) {
+      // The framework's own object needs a symbol the module does not link. The app's
+      // sources are fine; FRONTEND_SRC (the list of sources the wasm module links) is
+      // what is missing a file — the finding that shipped as "a shared source needs
+      // log_write" was refs.c's warn path, and refs.c is the framework's.
+      const char *fb = strrchr(fws, '/');
+      fb = fb ? fb + 1 : fws;
+      fprintf(stderr, "\nwebc: the framework's own `%s` needs `%s`, which the browser half does not link.\n"
+                      "      fix: this is a framework gap, not one in your sources: `%s` is missing\n"
+                      "      from FRONTEND_SRC in tools/webc/main.c, the list of sources the\n"
+                      "      browser half links.\n",
+              fb, symc, fb);
+    } else if (h)
       fprintf(stderr, "\nwebc: %s calls %s, which is not part of the browser half.\n"
                       "      fix: %s\n",
               where ? where : "a shared source", h->api, h->fix);
@@ -1367,7 +1402,13 @@ static const char *FRONTEND_SRC =
     // with `undefined symbol: wc_fmt_date`.
     // timekit.c's one task dependency (time_sleep_ms) is dropped by --gc-sections when no view
     // calls it, which is why the wasm side of the framework has no scheduler.
-    "core.c react.c dom.c json.c model.c fe.c js.c host.c wasm_glue.c prose.c rows.c urlkit.c refs.c"
+    // log.c for the same reason, one layer down: refs.c's warn paths (ref()/refs() read a
+    // link nobody prefetched) call log_warn, and a view that calls ref() keeps them past
+    // --gc-sections — without log.c the module fails with `undefined symbol: log_write`,
+    // which blames the app's shared source for a need that is the framework's own. The
+    // metrics half of log.c (wm_stats, wtask_live) is dropped when no view calls it, the
+    // same way timekit.c's scheduler dependency is.
+    "core.c react.c dom.c json.c model.c fe.c js.c host.c wasm_glue.c prose.c rows.c urlkit.c refs.c log.c"
     // live.c for the same reason: the module's client half is `#if defined(__wasm__)` in the
     // same file as the server's, so a `live_connect` in an app's client file is `undefined
     // symbol: wc_live_connect`. Its server half costs the browser nothing — --gc-sections
@@ -1473,7 +1514,7 @@ static bool build_wasm(Config *c, bool release, const char *outpath) {
       Buf log;
       buf_init(&log, nullptr, 4096);
       ok = run_cmd_capture(buf_cstr(&cmd), &log);
-      if (!ok && explain_link(&log, &appset) == 0)
+      if (!ok && explain_link(&log, &appset, &fw) == 0)
         info("the browser half did not link; run with WEBC_VERBOSE=1 for the command");
       buf_free(&log);
       buf_free(&cmd);
@@ -1499,7 +1540,7 @@ static bool build_wasm(Config *c, bool release, const char *outpath) {
     Buf log;
     buf_init(&log, nullptr, 4096);
     ok = run_cmd_capture(buf_cstr(&cmd), &log);
-    if (!ok && explain_link(&log, &appset) == 0)
+    if (!ok && explain_link(&log, &appset, &fw) == 0)
       info("the browser half did not link; run with WEBC_VERBOSE=1 for the command");
     buf_free(&log);
     buf_free(&cmd);
@@ -2595,7 +2636,9 @@ static int cmd_test(TestArgs ta) {
   // through the real bridge
   const char *js_suites[] = {"bridge_test.js", "start_batch_test.js", "check_wiring_test.js",
                              "scaffold_check_test.js", "deploy_pack_test.js", "openapi_test.js",
-                             "client_test.js", "learn_test.js", "fromdb_test.js", "scaffold_live_test.js", nullptr};
+                             "client_test.js", "learn_test.js", "fromdb_test.js", "scaffold_live_test.js",
+                             "build_error_test.js", "lint_half_test.js", "openapi_gen_test.js",
+                             "log_spelling_test.js", nullptr};
   for (const char **js = js_suites; *js; js++) {
     char path[128];
     snprintf(path, sizeof path, "tests/%s", *js);
@@ -3405,26 +3448,52 @@ static int cmd_openapi(i32 argc, char **argv) {
             // generator will accept
             jw_obj_in(&w, "default") { jw_kv_cstr(&w, "description", ""); }
           }
+          // One entry per status, however many json() calls answer it: a route with two
+          // `json(200, …)` branches (the document branch and the user branch) emitted
+          // "200" twice in the same responses object — legal-ish JSON at best, and a
+          // validator flags it (finding #9). The merged schema is the union of the
+          // branches: a list if any branch is a list, the first model any branch names.
+          bool json200 = false, json422 = false;
+          for (i32 k = 0; k < nresp; k++) {
+            if (resp[k]->status == 200) json200 = true;
+            if (resp[k]->status == 422) json422 = true;
+          }
           for (i32 ri = 0; ri < nresp; ri++) {
             const WCall *cl = resp[ri];
+            bool dup = false;
+            for (i32 k = 0; k < ri; k++)
+              if (resp[k]->status == cl->status) dup = true;
+            if (dup) continue;
+            bool any_list = false;
+            const char *model = nullptr;
+            for (i32 k = 0; k < nresp; k++) {
+              if (resp[k]->status != cl->status) continue;
+              if (resp[k]->list) any_list = true;
+              if (!model && resp[k]->name[0] && oa_is_model(F, resp[k]->name)) model = resp[k]->name;
+            }
             char sk[8];
             snprintf(sk, sizeof sk, "%d", cl->status);
             jw_obj_in(&w, sk) {
               jw_kv_cstr(&w, "description", "");
               jw_obj_in(&w, "content") {
+                // a route that answers both a page and JSON at 200 carries both shapes
+                // under the one status — content negotiation, the OpenAPI way
+                if (html && cl->status == 200)
+                  jw_obj_in(&w, "text/html") {
+                    jw_obj_in(&w, "schema") { jw_kv_cstr(&w, "type", "string"); }
+                  }
                 jw_obj_in(&w, "application/json") {
                   jw_obj_in(&w, "schema") {
-                    if (cl->list) {
+                    if (any_list) {
                       jw_kv_cstr(&w, "type", "array");
                       jw_obj_in(&w, "items") {
-                        if (cl->name[0] && oa_is_model(F, cl->name))
-                          jw_kv_cstr(&w, "$ref",
-                                     fmt_s("#/components/schemas/%s", cl->name).p);
+                        if (model)
+                          jw_kv_cstr(&w, "$ref", fmt_s("#/components/schemas/%s", model).p);
                         else
                           jw_kv_cstr(&w, "type", "object");
                       }
-                    } else if (cl->name[0] && oa_is_model(F, cl->name)) {
-                      jw_kv_cstr(&w, "$ref", fmt_s("#/components/schemas/%s", cl->name).p);
+                    } else if (model) {
+                      jw_kv_cstr(&w, "$ref", fmt_s("#/components/schemas/%s", model).p);
                     } else {
                       jw_kv_cstr(&w, "type", "object");
                       jw_kv_cstr(&w, "description",
@@ -3435,7 +3504,7 @@ static int cmd_openapi(i32 argc, char **argv) {
               }
             }
           }
-          if (html) {
+          if (html && !json200) {
             jw_obj_in(&w, "200") {
               jw_kv_cstr(&w, "description", "the page, server-rendered");
               jw_obj_in(&w, "content") {
@@ -3443,7 +3512,7 @@ static int cmd_openapi(i32 argc, char **argv) {
               }
             }
           }
-          if (body_model) {
+          if (body_model && !json422) {
             jw_obj_in(&w, "422") {
               jw_kv_cstr(&w, "description",
                       "invalid input — the field that failed, by name");
@@ -7148,7 +7217,7 @@ static void dev_error(const char *log) {
       int saved = dup(1);
       fflush(stdout);
       dup2(fd, 1);
-      bool better = explain_compiler_output(".", log);
+      bool better = explain_compiler_output(".", log, false);
       fflush(stdout);
       dup2(saved, 1);
       close(saved);
@@ -9945,14 +10014,18 @@ static const char *STDLIB_SERVER_ONLY[] = {"upload", "mail", "jobs", "limits", "
 
 static i32 g_stdlib_hits;
 
-static void lint_wrong_half(const char *path, bool client_half) {
-  if (!client_half) return;
+static void lint_wrong_half(const char *path, bool in_client_set) {
   i64 n = 0;
   char *text = read_all(path, &n);
   if (!text) return;
-  // a file that names `client_main` is the browser half whatever webc.json says: that is the
+  // A file that names `client_main` is the browser half whatever webc.json says: that is the
   // macro the wasm build defines an entry point from
-  bool client = memmem(text, (size_t)n, "client_main", 11) != nullptr;
+  bool has_cm = memmem(text, (size_t)n, "client_main", 11) != nullptr;
+  bool client = in_client_set || has_cm;
+  if (!client) {
+    free(text);
+    return;
+  }
   for (i32 i = 0; i < STDLIB_SERVER_ONLY_N; i++) {
     char needle[96];
     snprintf(needle, sizeof needle, "<webc/%s.h>", STDLIB_SERVER_ONLY[i]);
@@ -9964,7 +10037,7 @@ static void lint_wrong_half(const char *path, bool client_half) {
     printf("  \033[31m%s:%d\033[0m includes <webc/%s.h>, which has no browser half\n"
            "      %s\n",
            path, line, STDLIB_SERVER_ONLY[i],
-           client ? "this file has a client_main: move the call into a route, or a `server` source"
+           has_cm ? "this file has a client_main: move the call into a route, or a `server` source"
                   : "it is in the client set: move the call into a `server` source");
     g_stdlib_hits++;
     break;
@@ -9972,7 +10045,24 @@ static void lint_wrong_half(const char *path, bool client_half) {
   free(text);
 }
 
-static void lint_wrong_half_walk(const char *dir, i32 depth) {
+// Is this file one of the sets webc.json named? Both sides are resolved through realpath:
+// the walk says "src/view.c" and webc.json says "./src/view.c", and a project that keeps
+// its halves in folders has a view.c in each of them.
+static bool path_in_set(const FileSet *s, const char *path) {
+  char *rp = realpath(path, nullptr);
+  if (!rp) return false;
+  bool in = false;
+  for (i32 i = 0; i < s->n; i++) {
+    char *cp = realpath(s->paths[i], nullptr);
+    if (cp && !strcmp(cp, rp)) in = true;
+    free(cp);
+    if (in) break;
+  }
+  free(rp);
+  return in;
+}
+
+static void lint_wrong_half_walk(const Config *c, const char *dir, i32 depth) {
   if (depth > 6) return;
   DIR *d = opendir(dir);
   if (!d) return;
@@ -9984,11 +10074,19 @@ static void lint_wrong_half_walk(const char *dir, i32 depth) {
     struct stat st;
     if (stat(p, &st) != 0) continue;
     if (S_ISDIR(st.st_mode)) {
-      lint_wrong_half_walk(p, depth + 1);
+      lint_wrong_half_walk(c, p, depth + 1);
       continue;
     }
     size_t len = strlen(e->d_name);
-    if (len > 2 && strcmp(e->d_name + len - 2, ".c") == 0) lint_wrong_half(p, true);
+    if (len > 2 && strcmp(e->d_name + len - 2, ".c") == 0) {
+      // Only a file the browser half compiles can reach a browser-half include, and
+      // webc.json's client/shared sets say which those are. A server-set file including
+      // <webc/upload.h> is exactly what a server file is for; accusing it ("move the call
+      // into a `server` source" — it *is* one) is a false alarm, not a lint hit. A project
+      // that names no sets keeps the old guess: every file under src/ is a candidate.
+      bool in_client_set = !c->has_sets || path_in_set(&c->client, p) || path_in_set(&c->shared, p);
+      lint_wrong_half(p, in_client_set);
+    }
   }
   closedir(d);
 }
@@ -10027,7 +10125,7 @@ static int cmd_lint(bool all, bool verbose, bool json) {
     // The wrong-half pass, always on for an app: it is a compile error with a good story, and
     // `webc lint` is where a story belongs. `--stdlib` is accepted for the shape the proposal
     // promised; it does not change what is scanned.
-    lint_wrong_half_walk("src", 0);
+    lint_wrong_half_walk(&c, "src", 0);
   }
   if (all) {
     lint_walk("examples", LINT_CODE, 0);

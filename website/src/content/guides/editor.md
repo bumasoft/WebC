@@ -31,6 +31,7 @@ sentence:
 | `not-a-model` | a `db_*(…)` call whose first argument is not a `WEBC_MODEL` type |
 | `no-action` | `on_click(name)` with no `action(name)` to bind |
 | `half-module` | a stdlib header that may not appear in this half (`webc/mail.h` in a shared file) |
+| `log-level-called` | `LOG_INFO("…")` calls a log *level*: clang says the identifier "is not a function or function pointer", and the message names the lower-case macro that was meant (`log_info(...)`) |
 
 It knows all of that from the sources — including models declared in shared headers, which no
 `webc.json` lists — and never reads `.webc/`, so a fresh clone is a working workspace.

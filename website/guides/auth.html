@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -186,6 +187,7 @@ WEBC_MODEL(Credentials, (email, Text, .required = true),
                         (password, Text, .required = true, .min = 8))</code></pre></div>
 <p><code>auth_hash</code> returns <code>pbkdf2-sha256$210000$&lt;salt-b64&gt;$&lt;hash-b64&gt;</code> — the iteration count, the salt and the hash in one string, so the stored value is self-describing and the cost can be raised later without a migration: <code>auth_verify</code> reads the iteration count out of the stored value and re-derives with it. Per-password salt, PBKDF2-SHA256, and a comparison that does not return early on the first differing byte.</p>
 <p>What matters for an app is that the <em>hash</em> is the string in the row, and the password never is. <code>auth_hash</code> allocates in the current scope, which in a handler is the request's arena — the value is valid until the response is written, which is exactly as long as it is needed, and <code>db_save</code> has copied it by then.</p>
+<p>The form half is already safe, and deliberately so: a text-kind field whose name contains <code>password</code> renders <code>type=&quot;password&quot;</code> with no <code>.format</code> — the default has to be the safe one, because guessing wrong here puts a typed password in the served HTML in plain text, where the other guess costs a field the wrong keyboard. An explicit <code>.format = &quot;password&quot;</code> still wins; it is just redundant now.</p>
 <h2 id="signing-up-and-signing-in">Signing up, and signing in<a class="h-anchor" href="#signing-up-and-signing-in" aria-label="Link to this section">#</a></h2>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/server.c — signup, login, logout: the three routes accounts need
 #include &lt;webc/server.h&gt;
@@ -210,7 +212,8 @@ POST(&quot;/signup&quot;) {
   }
   Account a = {.email = text_copy(in.email),
                .password_hash = auth_hash(in.password),
-               .created_at = now()};
+               // the ms clock: now() is an RFC3339 Text, and this column is an i64
+               .created_at = time_ms()};
   if (!db_try_save(Account, &amp;a)) {           // a unique email, already taken
     g_error = persist(&quot;that email is already registered&quot;);
     return page_with(409, Signup, g_error);

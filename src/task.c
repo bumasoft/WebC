@@ -2019,7 +2019,27 @@ i32 select_wait(SelCase *cases, i32 n, i64 timeout_ms) {
     }
   }
   if (timeout_ms == 0) return SELECT_TIMEOUT;
-  if (!cur_task()) return SELECT_TIMEOUT;
+  if (!cur_task()) {
+    // Outside the scheduler there is nothing to park, so poll politely until the
+    // deadline — the same wait wchan_send/wchan_recv already make. Returning
+    // SELECT_TIMEOUT here reported a timeout that was never waited out, and the
+    // caller's "no free connection after 5000 ms" then lied about an instant failure.
+    i64 deadline = now_ms() + timeout_ms;
+    for (;;) {
+      for (i32 i = 0; i < n; i++) {
+        SelCase *sc = &cases[i];
+        if (!sc->ch) return i; // default case
+        if (sc->is_send) {
+          if (wchan_try_send(sc->ch, sc->val)) return i;
+        } else if (wchan_try_recv(sc->ch, sc->out)) {
+          return i;
+        }
+      }
+      if (now_ms() >= deadline) return SELECT_TIMEOUT;
+      struct timespec ts = {0, 200000};
+      nanosleep(&ts, nullptr);
+    }
+  }
 
   WaitNode *nodes = wm_alloc((size_t)n * sizeof(WaitNode));
   for (i32 i = 0; i < n; i++) {

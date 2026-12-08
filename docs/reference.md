@@ -1220,7 +1220,8 @@ The links belong to the request (they live as long as its arena does), and `pref
 reads as `null` rather than issuing a query per row — the N+1 that is invisible until the
 page is slow. `WEBC_MODEL_REF` is pure data, so it belongs in the shared header with the
 models; only `prefetch` needs a database. `prefetch_on(db, vec, T, field)` is the same on a
-handle you own (a test).
+handle you own (a test). The whole pattern in one shared view, both halves, is
+`examples/refs` — the example that proves a `ref()`/`refs()` view links for wasm.
 
 Postgres speaks protocol v3 with SCRAM-SHA-256 authentication; there is no libpq.
 It is tested against a real server: `make pg-test` starts a throwaway postgres in

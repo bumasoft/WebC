@@ -242,6 +242,13 @@ See [Live](../guides/live.html) for the stream side of the same switch and
 - **Framework macro names are plain words.** `<webc/*.h>` defines 104 lowercase words as macros —
   `show`, `head`, `html`, `state`, `set`, `text`, `attr`, `page`, `first`, `last`, `name`, `key`. A
   local helper called `show()` will not compile, and the error will point somewhere confusing.
+- **A view guards every context pointer it dereferences.** The route fills the context, and the
+  error path fills it only partially — a 422 re-render with `cform` null is a shape, not an
+  accident. Guarding `c->task` and then dereferencing `c->cform` inside that guard segfaults the
+  render; write the guard as the conjunction, `if (c->task && c->cform)`. When one still slips
+  through, the crash reporter is the debugging path: its first lines name the request
+  (`webc: request POST /tasks/3  route=/tasks/:id  id=…`) and the backtrace names the faulting
+  view function, so a segfault is a one-line fix instead of an afternoon.
 
 ## See also
 

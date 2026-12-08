@@ -203,4 +203,61 @@ TEST(a_server_set_field_is_drawn_by_no_form) {
   ASSERT_FALSE(str_contains(ecmds, str_lit("a server-set complaint")));
 }
 
+// W6: a field named `password` is a password input, whether or not the model says so.
+// Finding #14 shipped a signup form whose password sat in the served HTML as `type="text"`,
+// because the input's type came from `.format` and nothing in the docs said to set it. The
+// default has to be the safe one: guessing "password" costs a field the right keyboard, and
+// guessing "text" costs the typed password in the page source.
+WEBC_MODEL(Creds,
+           (id, i64, .pk = true),
+           (email, str, .not_null = true, .required = true, .format = "email"),
+           (password, str, .not_null = true, .required = true),
+           (password_confirm, str),
+           (Password, str),
+           (seats, i32),
+           (note, str))
+
+static Creds g_creds;
+
+static void creds_fields(WBuild *b) {
+  (void)b;
+  WForm f;
+  form_init(&f, Creds_modelof(), &g_creds);
+  form_fields(&f);
+}
+
+static void creds_bad(WBuild *b) {
+  (void)b;
+  WForm f;
+  form_init(&f, Creds_modelof(), &g_creds);
+  f.submitted = true;
+  werrs_add(&f.errs, str_lit("password"), str_lit("required"));
+  form_field(&f, "password");
+  form_errors(&f);
+}
+
+TEST(a_field_named_password_is_a_password_input_without_being_told_so) {
+  memset(&g_creds, 0, sizeof g_creds);
+  g_creds.email = str_lit("ada@example.com");
+  g_creds.note = str_lit("hello");
+  str cmds = render_cmds(creds_fields);
+  ASSERT_TRUE(str_contains(cmds, str_lit("name password")));
+  ASSERT_TRUE(str_contains(cmds, str_lit("type password")));
+  // …and the same for the names built around it, and for the capital
+  ASSERT_TRUE(str_contains(cmds, str_lit("id f-password_confirm")));
+  ASSERT_TRUE(str_contains(cmds, str_lit("id f-Password")));
+  // …while the fields that are not secrets keep their own kinds
+  ASSERT_TRUE(str_contains(cmds, str_lit("type text")));
+  ASSERT_TRUE(str_contains(cmds, str_lit("type number")));
+  ASSERT_TRUE(str_contains(cmds, str_lit("type email")));
+}
+
+TEST(a_password_field_keeps_the_error_wiring_it_has_anyway) {
+  str cmds = render_cmds(creds_bad);
+  ASSERT_TRUE(str_contains(cmds, str_lit("type password")));
+  ASSERT_TRUE(str_contains(cmds, str_lit("aria-invalid true")));
+  ASSERT_TRUE(str_contains(cmds, str_lit("aria-describedby f-password-err")));
+  ASSERT_TRUE(str_contains(cmds, str_lit("required")));
+}
+
 TEST_MAIN()

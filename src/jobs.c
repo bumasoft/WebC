@@ -180,10 +180,20 @@ bool wc_job_tick(void) {
   return true;
 }
 
+// The loop the docs promise: a tick is the whole worker body, so a worker is that body
+// around and around, sleeping only when the queue is empty. Spawning the loop *is* the
+// entry point — a NULL function pointer here is a SIGSEGV at boot, not a no-op.
+static void job_worker_loop(void *arg) {
+  (void)arg;
+  for (;;) {
+    if (!wc_job_tick()) time_sleep_ms(500);
+  }
+}
+
 void wc_job_worker(i32 n) {
   if (n <= 0) n = 1;
   for (i32 i = 0; i < n; i++) {
-    wg_spawn(nullptr, nullptr, "job_worker");
+    wg_spawn(job_worker_loop, nullptr, "job_worker");
   }
 }
 

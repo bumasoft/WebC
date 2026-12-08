@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -483,7 +484,7 @@ el(&quot;form&quot;) { post_to(&quot;/signup&quot;);
   form_errors(&amp;f);
   el(&quot;button&quot;) { type_(&quot;submit&quot;); text(&quot;Sign up&quot;); }
 }</code></pre></div>
-<p><code>f.prefix = &quot;edit&quot;</code> gives a second form on the same page its own id space — the thing a hand-written field set gets wrong at the second form. <code>form_field_long(&amp;f, &quot;bio&quot;, 6)</code> is the one place a <code>textarea</code> is chosen, because that is a decision about the page, not about the model.</p>
+<p><code>f.prefix = &quot;edit&quot;</code> gives a second form on the same page its own id space — the thing a hand-written field set gets wrong at the second form. <code>form_field_long(&amp;f, &quot;bio&quot;, 6)</code> is the one place a <code>textarea</code> is chosen, because that is a decision about the page, not about the model. A field the server sets (<code>created_at</code>, <code>owner_id</code>) is <code>.no_form</code>, not a second model: <code>form_fields()</code> never draws it and its errors never announce themselves on a form the reader cannot fix — and it is still validated, still in JSON and still in SQL.</p>
 <p><strong><code>theme</code></strong> — tokens, two editions, and the cascade order that makes the first paint right: the light block, then <code>:root[data-theme=dark]</code>, then <code>@media (prefers-color-scheme:dark)</code> with <code>:not([data-theme=light])</code>. <code>theme_head(&amp;T)</code> writes those three declarations into a <code>&lt;style&gt;</code> in the document being rendered; <code>theme_head_html(&amp;T)</code> writes the same thing into the response's <code>&lt;head&gt;</code> from a route (via <code>head_html()</code>, §7b). <code>theme_paint(bool)</code> is what a switch's action calls.</p>
 <p><strong><code>keys</code></strong> — one array of shortcuts, bound by <code>keys_bind(CMDS)</code> and listed by <code>keys_help(CMDS, &amp;BOX, open)</code>, so a shortcut cannot be bound and undocumented. <code>keycap()</code> prints <code>meta+k</code> as ⌘K.</p>
 <p><strong><code>motion</code></strong> — enter animation and stagger as two attributes (<code>enter(&quot;rise&quot;)</code>, <code>stagger(i)</code>) plus one stylesheet, with <code>prefers-reduced-motion</code> switched off for readers who asked. It animates <em>into</em> the page: leaving and reordering need the node held for the duration, which is a DOM decision the bridge owns, and a module may not add a bridge verb. An app that wants that adds it itself.</p>

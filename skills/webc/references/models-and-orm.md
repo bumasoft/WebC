@@ -7,8 +7,8 @@ generated and never edited.
 ## What is in this file
 - line 8: guide `website/src/content/guides/models.md`
 - line 326: guide `website/src/content/guides/orm.md`
-- line 699: `docs/reference.md` — 4. Models
-- line 900: `docs/reference.md` — 9. Database
+- line 704: `docs/reference.md` — 4. Models
+- line 905: `docs/reference.md` — 9. Database
 
 ---
 
@@ -565,6 +565,11 @@ static void draw(const Section *sec, const Story *st) {
 - **`prefetch_on(db, all, Section, stories)`** is the same on a handle you own. In the browser half
   there is no database, so a document's rows are joined with `wc_doc_join()` after they decode.
 
+Both halves of that pattern — a shared view reading `ref()`/`refs()` with no query at all — are in
+[`examples/refs`](../examples/refs.html): a library of sections and stories, and the example that
+proves the wasm link, because the framework's own `refs.c` warns through `log.c` when a relation is
+read without a prefetch.
+
 ## Questions *across* a relation
 
 A filter can reach through a relation without changing the shape of the result — which matters,
@@ -1079,7 +1084,8 @@ The links belong to the request (they live as long as its arena does), and `pref
 reads as `null` rather than issuing a query per row — the N+1 that is invisible until the
 page is slow. `WEBC_MODEL_REF` is pure data, so it belongs in the shared header with the
 models; only `prefetch` needs a database. `prefetch_on(db, vec, T, field)` is the same on a
-handle you own (a test).
+handle you own (a test). The whole pattern in one shared view, both halves, is
+`examples/refs` — the example that proves a `ref()`/`refs()` view links for wasm.
 
 Postgres speaks protocol v3 with SCRAM-SHA-256 authentication; there is no libpq.
 It is tested against a real server: `make pg-test` starts a throwaway postgres in

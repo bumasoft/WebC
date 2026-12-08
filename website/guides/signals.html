@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -272,8 +273,43 @@ view(Todos, VecTodo *todos) {
   }
 }</code></pre></div>
 <p>Keyed lists (<code>for_each</code>) reuse nodes by key rather than by position, which is what makes a reorder cheap and keeps focus in the right input. See <a href="../guides/components.html">Parts and components</a> for the function-shaped pieces.</p>
+<h2 id="several-pages-one-module">Several pages, one module<a class="h-anchor" href="#several-pages-one-module" aria-label="Link to this section">#</a></h2>
+<p>Every example so far is one view per app. A real app has pages, and the client module decides per load which view to mount and whether to open a stream. The switch is <code>self_path()</code> — the address the document was rendered at:</p>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/client.c — the client half: one module, several pages
+#include &lt;webc/web.h&gt;
+#include &lt;webc/host.h&gt;
+#include &lt;webc/live.h&gt;
+
+WEBC_MODEL(Item, (id, i64, .pk = true), (name, Text))
+Vec(Item)
+
+static VecItem g_items;
+
+view(Pantry) {
+  el(&quot;main&quot;) {
+    el(&quot;h1&quot;) { text(&quot;Pantry&quot;); }
+    el(&quot;ul&quot;) { for_each(it, g_items) { el(&quot;li&quot;) { text(it-&gt;name); } } }
+  }
+}
+
+action(subscribe) { live_open(); }
+
+static void pantry_doc(str json) { (void)json; }
+
+client_main {
+  str path = self_path();
+  if (str_eq_c(path, &quot;/pantry&quot;)) {
+    live_connect(&quot;/api/pantry/stream&quot;, &quot;doc&quot;, pantry_doc);
+    mount(Pantry, &quot;#root&quot;);
+    on_ready(subscribe);            // the stream opens after the first batch is in
+  }
+  return 0;
+}</code></pre></div>
+<p>Four consequences, each of which cost an hour to discover:</p>
+<ul><li><strong>Hydration applies only to the page whose view is mounted.</strong> The server rendered every page;<p>the module takes over the one it mounts. A page the switch skips stays server markup — which is what you want for a page with no interactivity, and what breaks if the mounted view is not the one the server rendered.</p></li><li><strong>The boot <code>data</code> fetch runs on every page</strong>, even where the module ignores it. The shell's<p><code>boot.data</code> is one URL for the whole app: either accept the wasted round trip on the pages that do not need a seed, or ship without <code>boot.data</code> and let those pages read their state from the stream or from an action.</p></li><li><strong><code>bind()</code> names that exist on no page must be <code>bind_soft</code>.</strong> A bind to a hook the mounted view<p>does not carry is an error on the page that does not have it; <code>bind_soft</code> says &quot;this one is conditional&quot; and the check keeps its hands off.</p></li><li><strong>Actions and state are per module, not per page.</strong> A signal declared at file scope exists on<p>every page the module loads; the rewind rules and <code>state_own</code> still apply.</p></li></ul>
+<p>See <a href="../guides/live.html">Live</a> for the stream side of the same switch and <a href="../guides/forms.html">Forms</a> for the form side.</p>
 <h2 id="gotchas-worth-knowing-before-they-bite">Gotchas worth knowing before they bite<a class="h-anchor" href="#gotchas-worth-knowing-before-they-bite" aria-label="Link to this section">#</a></h2>
-<ul><li><strong><code>class_()</code> replaces the attribute.</strong> A second <code>class_()</code> on the same element is not additive:<p>compose the whole class string in one <code>class_fmt()</code> call.</p></li><li><strong><code>str</code> is not a C string.</strong> It is a pointer and a length: print it with <code>%.*s</code> and its length,<p>and copy it with <code>str_cdup(a, s)</code> when something downstream needs a NUL.</p></li><li><strong>Framework macro names are plain words.</strong> <code>&lt;webc/*.h&gt;</code> defines 104 lowercase words as macros —<p><code>show</code>, <code>head</code>, <code>html</code>, <code>state</code>, <code>set</code>, <code>text</code>, <code>attr</code>, <code>page</code>, <code>first</code>, <code>last</code>, <code>name</code>, <code>key</code>. A local helper called <code>show()</code> will not compile, and the error will point somewhere confusing.</p></li></ul>
+<ul><li><strong><code>class_()</code> replaces the attribute.</strong> A second <code>class_()</code> on the same element is not additive:<p>compose the whole class string in one <code>class_fmt()</code> call.</p></li><li><strong><code>str</code> is not a C string.</strong> It is a pointer and a length: print it with <code>%.*s</code> and its length,<p>and copy it with <code>str_cdup(a, s)</code> when something downstream needs a NUL.</p></li><li><strong>Framework macro names are plain words.</strong> <code>&lt;webc/*.h&gt;</code> defines 104 lowercase words as macros —<p><code>show</code>, <code>head</code>, <code>html</code>, <code>state</code>, <code>set</code>, <code>text</code>, <code>attr</code>, <code>page</code>, <code>first</code>, <code>last</code>, <code>name</code>, <code>key</code>. A local helper called <code>show()</code> will not compile, and the error will point somewhere confusing.</p></li><li><strong>A view guards every context pointer it dereferences.</strong> The route fills the context, and the<p>error path fills it only partially — a 422 re-render with <code>cform</code> null is a shape, not an accident. Guarding <code>c-&gt;task</code> and then dereferencing <code>c-&gt;cform</code> inside that guard segfaults the render; write the guard as the conjunction, <code>if (c-&gt;task &amp;&amp; c-&gt;cform)</code>. When one still slips through, the crash reporter is the debugging path: its first lines name the request (<code>webc: request POST /tasks/3  route=/tasks/:id  id=…</code>) and the backtrace names the faulting view function, so a segfault is a one-line fix instead of an afternoon.</p></li></ul>
 <h2 id="see-also">See also<a class="h-anchor" href="#see-also" aria-label="Link to this section">#</a></h2>
 <ul><li>Reference <a href="../reference/frontend-signals.html">§11 Signals</a> — including §11c on <code>state_own</code> and §11d on<p>component instances.</p></li><li><a href="../guides/components.html">Parts and components</a> — <code>part</code>, <code>comp</code>, lifecycle, children.</li></ul>
       <footer class="article__foot"><a class="editlink" href="https://github.com/bumasoft/WebC/blob/main/website/src/content/guides/signals.md" target="_blank" rel="noreferrer">Edit this page on GitHub</a></footer>
@@ -292,6 +328,7 @@ view(Todos, VecTodo *todos) {
 <li class="toc__l2"><a href="#a-list-s-state">A list&#x27;s state</a></li>
 <li class="toc__l2"><a href="#the-store-frames-in-generations-out">The store: frames in, generations out</a></li>
 <li class="toc__l2"><a href="#where-the-dom-lives">Where the DOM lives</a></li>
+<li class="toc__l2"><a href="#several-pages-one-module">Several pages, one module</a></li>
 <li class="toc__l2"><a href="#gotchas-worth-knowing-before-they-bite">Gotchas worth knowing before they bite</a></li>
 <li class="toc__l2"><a href="#see-also">See also</a></li>
 </ul></aside></div>

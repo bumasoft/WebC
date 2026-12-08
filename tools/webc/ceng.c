@@ -262,6 +262,31 @@ static bool in_macro_head(const WScan *sc, u32 off) {
   return false;
 }
 
+// The log levels, and the one mistake worth a sentence of its own: calling one. clang
+// points at the `(` of the call, so the identifier in front of the offset is the name.
+static const char *const LOG_LEVELS[] = {"LOG_DEBUG", "LOG_INFO", "LOG_WARN", "LOG_ERROR",
+                                         "LOG_OFF", nullptr};
+
+static const char *ceng_log_level_called(const WSrc *s, u32 off) {
+  if (!s || !s->text || off > s->n) return nullptr;
+  u32 i = off;
+  while (i > 0 && (s->text[i - 1] == ' ' || s->text[i - 1] == '\t')) i--;
+  u32 end = i;
+  while (i > 0) {
+    char c = s->text[i - 1];
+    bool word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '_';
+    if (!word) break;
+    i--;
+  }
+  if (i == end) return nullptr;
+  size_t n = end - i;
+  for (size_t k = 0; LOG_LEVELS[k]; k++)
+    if (strlen(LOG_LEVELS[k]) == n && memcmp(s->text + i, LOG_LEVELS[k], n) == 0)
+      return LOG_LEVELS[k];
+  return nullptr;
+}
+
 void ceng_check(WLsp *L, WDoc *d, WDiags *dg) {
   if (!d->src || !d->text.n) return;
   if (!d->path || (strstr(d->path, ".c") == nullptr && strstr(d->path, ".h") == nullptr))
@@ -360,6 +385,29 @@ void ceng_check(WLsp *L, WDoc *d, WDiags *dg) {
     // a cascade, not an error about the program.
     if (strstr(rest, "WC_CAT") || strstr(rest, "WC_ROUTE") || strstr(rest, "view_"))
       continue;
+    // `LOG_INFO("…")` — a log *level* called as a function. clang's sentence is true and
+    // useless: "called object type 'u8' … is not a function or function pointer" names
+    // neither the level nor the macro that was meant. The level is a value and the macro is
+    // its own name in lower case, so the difference is one letter of case — which is exactly
+    // the thing a compiler will not say and a grep costs a turn to find.
+    const char *lvl = strstr(rest, "is not a function or function pointer")
+                          ? ceng_log_level_called(d->src, off)
+                          : nullptr;
+    if (lvl) {
+      char macro[24];
+      size_t ln = strlen(lvl);
+      if (ln >= sizeof macro) ln = sizeof macro - 1;
+      for (size_t k = 0; k < ln; k++)
+        macro[k] = (char)(lvl[k] >= 'A' && lvl[k] <= 'Z' ? lvl[k] + 32 : lvl[k]);
+      macro[ln] = 0;
+      dsl_diagf(dg, dg->a, off, off + 1, sev, "log-level-called",
+                "`%s` is a LogLevel, not a function — the logging macro is `%s()`, spelled in "
+                "lower case: `%s(\"listening\", { \"addr\", str_lit(\":8080\") })`. A level is a "
+                "value you pass to `log_write()`; it is never the thing you call",
+                lvl, macro, macro);
+      added++;
+      continue;
+    }
     dsl_diagf(dg, dg->a, off, off + 1, sev, sev == WSEV_ERROR ? "c" : "c-warning", "%.*s",
               (int)rn, rest);
     added++;

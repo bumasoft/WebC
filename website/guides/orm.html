@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -185,6 +186,7 @@ static void lookups(str title) {
   (void)n;
 }</code></pre></div>
 <p>The field name is checked against the model's descriptor, and the value is always a bound parameter: the clause is built from the field, never from a string you typed. <code>db_by(db, Todo, &quot;id&quot;, 3)</code> is the same call on a handle you own (a test, a second database).</p>
+<p>A <code>Vec(T)</code> is <code>{ desc, at, n, cap, arena }</code> — the element array is <code>at</code>. A hand-built vector in a test uses <code>.at</code>; <code>.items</code> is not a field, and the compiler's field-designator error names none of the five.</p>
 <p>A string literal goes through <code>str_lit()</code>, because <code>_Generic</code> does not decay an array — the reference <a href="../reference/database.html">§9a</a> has the long version of why.</p>
 <h2 id="a-filter-with-more-than-one-condition">A filter with more than one condition<a class="h-anchor" href="#a-filter-with-more-than-one-condition" aria-label="Link to this section">#</a></h2>
 <p><code>WWhere</code> builds the clause <em>and</em> its bound values from the descriptor. Nothing is pasted, so a value containing a quote is a value containing a quote.</p>
@@ -308,6 +310,7 @@ static void draw(const Section *sec, const Story *st) {
   (void)kids;
 }</code></pre></div>
 <ul><li><strong>One statement per collection, not per row.</strong> 2 000 sections are 2 000 owner keys, chunked into<p>groups of 512, so the parameter count never meets a server's ceiling.</p></li><li><strong><code>ref()</code> never fetches.</strong> A relation nobody prefetched reads as <code>null</code>; a collection nobody<p>prefetched reads as <em>empty</em> and logs <code>relation read without a prefetch</code> once, naming the model and the field — because an empty list that was never fetched is a page that lost its rows in silence.</p></li><li><strong>Hops chain left to right.</strong> <code>prefetch(all, Section, stories, author)</code> is two statements: the<p>stories of every section on the page, then the authors those stories named. Three hops is the limit; deeper is a loop in the app, because a path string is a second query language nobody asked for.</p></li><li><strong>The links belong to the request.</strong> The server clears the link table at every request boundary, and<p>per test — so a view can never read last request's rows, including the case the pool makes easy to get wrong, where the request arena comes back at the same address.</p></li><li><strong><code>prefetch_on(db, all, Section, stories)</code></strong> is the same on a handle you own. In the browser half<p>there is no database, so a document's rows are joined with <code>wc_doc_join()</code> after they decode.</p></li></ul>
+<p>Both halves of that pattern — a shared view reading <code>ref()</code>/<code>refs()</code> with no query at all — are in <a href="../examples/refs.html"><code>examples/refs</code></a>: a library of sections and stories, and the example that proves the wasm link, because the framework's own <code>refs.c</code> warns through <code>log.c</code> when a relation is read without a prefetch.</p>
 <h2 id="questions-across-a-relation">Questions <em>across</em> a relation<a class="h-anchor" href="#questions-across-a-relation" aria-label="Link to this section">#</a></h2>
 <p>A filter can reach through a relation without changing the shape of the result — which matters, because the ORM reads rows back into models and a join changes the row shape:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/stories.c — the section's name in the conditions, the story's shape out

@@ -9,14 +9,18 @@ Each snippet here is a file you can compile on its own.
 ```c
 // src/view.c — a form, hand-written, no JavaScript required
 #include <webc/shared.h>
+#include <webc/form.h>
 
 WEBC_MODEL(Note, (id, i64, .pk = true), (body, Text, .required = true))
 
-view(NewNote) {
+view(NewNote, WForm *f) {
   el("main") {
     el("h1") { text("Notes"); }
     el("form") { post_to("/notes");
-      el("input") { name("body"); placeholder("a note"); required(); }
+      // the id the error summary links to: the prefix is part of the contract
+      el("input") { id_("f-body"); name("body");
+                    placeholder("a note"); required(); }
+      form_errors(f);      // the sentence on the field, when the post was refused
       el("button") { text("Add"); }
     }
   }
@@ -26,22 +30,33 @@ view(NewNote) {
 ```c
 // src/server.c — the route that receives it
 #include <webc/server.h>
+#include <webc/form.h>
 
 WEBC_MODEL(Note, (id, i64, .pk = true), (body, Text, .required = true))
+declare_view(NewNote, WForm);
 
 POST("/notes") {
-  Note n = body(Note);          // form or JSON, validated by the model
-  db_save(Note, &n);
-  return wc_body_is_form() ? redirect("/") : json(201, Note, &n);
+  Note draft = {0};
+  WForm f;
+  form_init(&f, Note_modelof(), &draft);   // ids, labels and bounds, from the model
+  if (!body_try(Note, &draft)) return page_with(422, NewNote, &f);
+  db_save(Note, &draft);
+  return redirect("/");
 }
 ```
 
-`body(Note)` reads `application/x-www-form-urlencoded` or JSON, decides by the content type, and
-validates with the rules the model declared. A failure answers 422 with the field that failed:
+The sanctioned shape for a form handler is `form_init` → `body_try` → `page_with(422, …)`, and
+each step is there for a reason. `body_try` parses and validates with the rules the model
+declared, and **returns false** instead of failing the request, so the handler keeps the page;
+and it leaves every field that failed on the request, so the form the handler re-renders says
+what was wrong even though the handler returned before `form_submit()` ever ran. A refused post
+comes back as the page again, with the sentence beside the field:
 
 ```console
 $ curl -s -d 'body=' localhost:8080/notes
-{"error":"invalid_body","message":"body: required","status":422}
+…<ul class="form-errors" role="alert">
+     <li><a href="#f-body">Body</a>: required</li>
+   </ul>…
 ```
 
 ## The form drawn from the model
@@ -76,6 +91,10 @@ view(SignupPage, WForm *f) {          // the form is the view's context
 - A field the server sets (`created_at`, `owner_id`) is `.no_form`, not a second model:
   `form_fields()` never draws it, its errors never announce themselves on a form the reader
   cannot fix — and it is still validated, still in JSON and still in SQL.
+- A field named `password` is a password without being told: a text-kind field whose name
+  contains `password` renders `type="password"` with no `.format` (an explicit `.format` still
+  wins). The default has to be the safe one — guessing wrong here puts a typed password in the
+  served HTML in plain text, where the other guess costs a field the wrong keyboard.
 
 The handler that renders it builds the form around the draft it is validating:
 
@@ -102,6 +121,46 @@ POST("/signup") {
   return redirect("/welcome");
 }
 ```
+
+Two notes on this shape, because both are questions the fix left open.
+
+The two `if`s are the *run-both* form, and they are not the only one that works: `body_try` now
+leaves every failed field on the request, and the form reads them the first time the view asks —
+so the short-circuiting `if (!body_try(Signup, &draft) || !form_submit(&f))` guard renders the
+errors too. Run both, or short-circuit; the 422 page says what was wrong either way.
+
+And there is no `body_form(T)` for this path, and there will not be: the name is taken.
+`body_form(T)` is the *failing* form extractor — the sibling of `body_json(T)`, which fails the
+request with 422 `invalid_form` — and a failing extractor is exactly what a form cannot use.
+`body_try(T, &out)` is the form's path, and it needed no new name: it returns false instead of
+failing the request.
+
+## The same parse for a JSON API
+
+`body(T)` is the extractor for the API side: it reads JSON or a form post, decides by the content
+type, and on a failure answers 422 with the field that failed — a flat JSON body:
+
+```c
+// src/api.c — the same model, behind a JSON API
+#include <webc/server.h>
+
+WEBC_MODEL(Note, (id, i64, .pk = true), (body, Text, .required = true))
+
+POST("/api/notes") {
+  Note n = body(Note);          // parse + validate, or answer 422 here
+  db_save(Note, &n);
+  return json(201, Note, &n);
+}
+```
+
+```console
+$ curl -s -H 'Content-Type: application/json' -d '{"body":""}' localhost:8080/api/notes
+{"error":"invalid_body","message":"body: required","status":422}
+```
+
+That is right for an API and **wrong for a form**: a browser that filled in a page gets a JSON
+error body where its page should be. The form's path is the one above — `body_try`, never
+`body(T)`.
 
 ## Validation, three ways
 

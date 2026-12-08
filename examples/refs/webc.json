@@ -1,0 +1,18 @@
+{
+  "name": "refs",
+  "version": "0.1.0",
+  "description": "a library of sections and stories — the relation pattern in one view, both halves",
+  "database": "sqlite:data/refs.db",
+  "port": 8080,
+  "server": ["src/server.c"],
+  "shared": ["src/view.c"],
+  "client": ["src/client.c"],
+  "boot": {
+    "title": "Refs",
+    "lang": "en",
+    "css": ["/public/style.css"],
+    "el": "#root",
+    "data": "/api/library",
+    "hydrate": true
+  }
+}

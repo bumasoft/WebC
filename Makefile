@@ -79,7 +79,7 @@ CLI_OBJ := $(patsubst tools/webc/%.c,$(BUILD)/obj/cli_%.o,$(CLI_SRC))
 # Every example is a real WebC project now: the CLI builds the halves from each
 # webc.json (hello included — it has a browser half for the greeting interaction).
 EXAMPLES :=
-CLI_EXAMPLES := hello todo accounts web js stdlib board
+CLI_EXAMPLES := hello todo accounts web js stdlib board refs
 TESTS    := $(patsubst tests/%.c,build/tests/%,$(wildcard tests/*_test.c))
 BENCHES  := $(patsubst bench/%.c,build/bench/%,$(filter-out bench/bench_load.c bench/cache.c,$(wildcard bench/*.c)))
 

@@ -3,8 +3,14 @@
 // The routes here are deliberately small. What is under test is the *client*: that a cookie
 // the server set comes back on the next request, that a model becomes the form the framework
 // parses, and that "the row it should have written" is one line.
+// The stderr capture below needs <unistd.h>, and the `select` statement macro in task.h
+// collides with the POSIX one: this suite never selects, so the macro is switched off.
+#define WEBC_NO_SELECT_MACRO 1
 #include <webc/model.h>
 #include <webc/test.h>
+
+#include <stdio.h>
+#include <unistd.h>
 
 #include "test_db.h"
 
@@ -15,6 +21,9 @@ WEBC_MODEL(BlogPost,
            (views, i64),
            (featured, bool),
            (tags, VecStr))
+
+// The signup model: a unique email is the constraint the duplicate test collides with.
+WEBC_MODEL(SignupUser, (id, i64, .pk = true), (email, Text, .required = true, .unique = true))
 
 static WDB *g_db;
 
@@ -32,6 +41,31 @@ static Response home(Request *req) {
   if (!str_contains(c, str_lit("session=abc123")))
     return res_text(401, str_lit("signed out"));
   return res_text(200, str_lit("signed in"));
+}
+
+static i32 g_hits;
+
+// GET /client/counter: a request with a side effect — the count is what a macro that
+// reads its argument twice leaves behind.
+static Response counter_get(Request *req) {
+  (void)req;
+  i32 n = ++g_hits;
+  Buf b;
+  buf_init(&b, wc_arena_get(), 32);
+  buf_printf(&b, "{\"hits\":%d}", n);
+  return wc_res_json_bytes(200, buf_str(&b));
+}
+
+// POST /client/signup: the shape finding #10 shipped with — a duplicate email hits the
+// UNIQUE constraint, `db_try_save` logs the warning, and the route sends the browser to
+// the login page. The warning count in the log is what a double-run leaves behind.
+static Response signup(Request *req) {
+  SignupUser u = {0};
+  WModelParse r = model_from_form(wc_arena_get(), SignupUser_modelof(),
+                                  (str){req->body.p, req->body.n}, &u);
+  if (!r.ok) return res_empty(422);
+  if (!db_try_save(SignupUser, &u)) return res_redirect(303, "/client/taken");
+  return res_redirect(303, "/client/home");
 }
 
 // POST /client/posts: a form body into the model, then into the table.
@@ -66,11 +100,25 @@ static void routes(void) {
   webc_route_add("POST", "/client/log-in", log_in, nullptr, 0);
   webc_route_add("GET", "/client/home", home, nullptr, 0);
   webc_route_add("POST", "/client/posts", create_post, nullptr, 0);
+  webc_route_add("POST", "/client/signup", signup, nullptr, 0);
+  webc_route_add("GET", "/client/counter", counter_get, nullptr, 0);
+}
+
+// The signup table carries the UNIQUE constraint the model declares: the shared
+// blog_posts DDL is hand-written and has none, and a duplicate that does not collide
+// tests nothing.
+static void signup_table(void) {
+  wc_test_drop(g_db, "signup_users");
+  char sql[512];
+  snprintf(sql, sizeof sql, "create table signup_users (id %s, email %s unique)",
+           wc_test_pk(g_db), wc_test_text(g_db));
+  db_exec_sql(g_db, sql);
 }
 
 static void schema(void) {
   if (g_db) {
     db_exec_sql(g_db, "delete from blog_posts"); // every test starts from an empty table
+    db_exec_sql(g_db, "delete from signup_users");
     return;
   }
   g_db = wc_test_open();
@@ -81,6 +129,7 @@ static void schema(void) {
            wc_test_pk(g_db), wc_test_text(g_db), wc_test_text(g_db), wc_test_text(g_db));
   wc_test_drop(g_db, "blog_posts");
   db_exec_sql(g_db, sql);
+  signup_table();
 }
 
 // ---------------------------------------------------------------- the jar
@@ -205,6 +254,75 @@ TEST(the_redirect_assertion_runs_the_mutation_once) {
   BlogPost p = {.slug = "once-only", .title = "Once"};
   ASSERT_REDIRECT(tc_post_form_at(c, "/client/posts", BlogPost, &p), "/client/posts");
   ASSERT_DB_COUNT(BlogPost, 1); // fails on 0.1.0: the POST ran twice
+  webc_router_reset();
+  webc_use_reset();
+}
+
+// ---------------------------------------------------------------- the log is counted too
+//
+// The Location check alone cannot see a double-run when both runs answer the same way:
+// a duplicate signup redirects to the same page twice. What it leaves behind is the log —
+// two "UNIQUE constraint failed" warnings where one belongs. So stderr is captured across
+// the assertion and counted.
+
+static int g_cap_saved = -1;
+static FILE *g_cap_file;
+
+static void cap_stderr_begin(void) {
+  g_cap_file = tmpfile();
+  g_cap_saved = dup(STDERR_FILENO);
+  dup2(fileno(g_cap_file), STDERR_FILENO);
+}
+
+static i32 cap_stderr_end(const char *needle) {
+  fflush(stderr);
+  dup2(g_cap_saved, STDERR_FILENO);
+  close(g_cap_saved);
+  g_cap_saved = -1;
+  long sz = ftell(g_cap_file);
+  fseek(g_cap_file, 0, SEEK_SET);
+  char *buf = malloc((size_t)sz + 1);
+  size_t got = fread(buf, 1, (size_t)sz, g_cap_file);
+  buf[got] = 0;
+  fclose(g_cap_file);
+  i32 n = 0;
+  size_t nl = strlen(needle);
+  for (const char *p = buf; (p = strstr(p, needle)) != nullptr; p += nl) n++;
+  free(buf);
+  return n;
+}
+
+TEST(a_duplicate_signup_inside_assert_redirect_warns_once) {
+  schema();
+  routes();
+  TestClient c = test_client();
+  SignupUser first = {.email = "dup@example.com"};
+  Response r1 = tc_post_form_at(c, "/client/signup", SignupUser, &first);
+  ASSERT_REDIRECT(r1, "/client/home");
+
+  // The same email again: the route logs the conflict and redirects to /client/taken.
+  // On 0.1.0 the macro read its argument twice, the second run hit the constraint again,
+  // and the log carried two warnings where one belongs.
+  SignupUser dup = {.email = "dup@example.com"};
+  cap_stderr_begin();
+  ASSERT_REDIRECT(tc_post_form_at(c, "/client/signup", SignupUser, &dup), "/client/taken");
+  ASSERT_EQ(cap_stderr_end("UNIQUE constraint failed"), 1);
+  ASSERT_DB_COUNT(SignupUser, 1);
+  webc_router_reset();
+  webc_use_reset();
+}
+
+// The rule every assertion macro follows: its arguments are evaluated at most once.
+// ASSERT_JSON reads the response through WC_TEST_VIEW, and a counted request pins the
+// rule down for the whole ASSERT_JSON/ASSERT_HTML/ASSERT_LD family: a second read of
+// the argument would run the request twice.
+TEST(a_json_assertion_runs_a_request_once) {
+  schema();
+  routes();
+  g_hits = 0;
+  TestClient c = test_client();
+  ASSERT_JSON(tc_get(c, "/client/counter"), "hits", "1");
+  ASSERT_EQ(g_hits, 1);
   webc_router_reset();
   webc_use_reset();
 }

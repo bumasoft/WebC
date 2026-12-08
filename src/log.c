@@ -3,6 +3,12 @@
 #include <webc/log.h>
 #include <webc/task.h>
 
+// strcasecmp is used below and declared nowhere else here: native builds pull <strings.h>
+// in through other headers, but the wasm target (wasi libc) does not, and log.c is linked
+// into the browser half (refs.c's warn paths call log_warn). An identifier used without
+// its declaring header is a bug the platform happens to hide.
+#include <strings.h>
+
 // ---------------------------------------------------------------- logging
 
 static _Atomic int g_level = -1;

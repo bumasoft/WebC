@@ -135,9 +135,53 @@ static void say(i32 indent, const char *text) {
   putchar('\n');
 }
 
-static void print_diag(const char *rel, i32 line, i32 col, const char *msg,
+// clang prints the offending line under the diagnostic, and a build error should too:
+// a location without the text it points at sends the reader to `sed -n '108p'` before
+// they can even read the sentence. One line of context above (the mistake usually starts
+// one line before the error — an unclosed string, a missing semicolon), the line itself,
+// and a caret under the column. Tabs expand to 8 columns so the caret lands where the
+// eye expects; a long line truncates rather than wrapping the terminal.
+static void print_source_context(const char *path, i32 line, i32 col) {
+  if (!path || line < 1) return;
+  FILE *f = fopen(path, "rb");
+  if (!f) return;
+  char text[512], prev[512];
+  prev[0] = 0;
+  bool have_prev = false, found = false;
+  for (i32 cur = 1;; cur++) {
+    if (!fgets(text, sizeof text, f)) break;
+    size_t n = strlen(text);
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) text[--n] = 0;
+    if (cur == line) {
+      found = true;
+      break;
+    }
+    snprintf(prev, sizeof prev, "%s", text);
+    have_prev = true;
+  }
+  fclose(f);
+  if (!found) return; // the file moved under us, or the line is past its end
+
+  char num[16];
+  snprintf(num, sizeof num, "%d", line);
+  i32 numw = (i32)strlen(num);
+
+  if (have_prev) printf("  %s%*d | %s%s%s\n", g_d, numw, (int)(line - 1), g_d, prev, g_x);
+  printf("  %s%*s | %s%s%s\n", g_b, numw, num, g_x, text, g_x);
+  if (col < 1) return;
+  // the caret under the column: expand the source's tabs the same way the line above did
+  i32 dcol = 0;
+  for (i32 i = 0; i < col - 1 && text[i]; i++)
+    dcol = text[i] == '\t' ? (dcol / 8 + 1) * 8 : dcol + 1;
+  const i32 limit = 100;
+  if (dcol > limit) dcol = limit; // a caret past the truncation would point at nothing
+  printf("  %s%*s | %s%*s^%s\n", g_d, numw, "", g_d, dcol, "", g_x);
+}
+
+static void print_diag(const char *abs, const char *rel, i32 line, i32 col, const char *msg,
                        const char *fix_title, const char *related) {
   printf("  %s%s:%d:%d%s %s\n", g_b, rel, line + 1, col + 1, g_x, msg);
+  print_source_context(abs, line + 1, col + 1);
   if (fix_title && *fix_title) printf("      %sfix%s %s\n", g_d, g_x, fix_title);
   if (related && *related) printf("      %scompiler%s %s\n", g_d, g_x, related);
 }
@@ -233,7 +277,7 @@ static const char *rel_to(const char *root, const char *path, char *buf, size_t 
   return buf;
 }
 
-bool explain_compiler_output(const char *root_in, const char *compiler_output) {
+bool explain_compiler_output(const char *root_in, const char *compiler_output, bool context) {
   if (!compiler_output || !*compiler_output) return false;
   char rootbuf[1024];
   const char *root = abs_root(rootbuf, sizeof rootbuf, root_in);
@@ -277,16 +321,15 @@ bool explain_compiler_output(const char *root_in, const char *compiler_output) {
     if (!echo && nspoken < 64) snprintf(spoken[nspoken++], 1024, "%s", key);
     else if (echo) continue;
     printf("  %s%s%s:%d:%d\n", g_b, rel, g_x, e->line, e->col);
-    char name[128];
-    const char *sentence = nullptr;
-    // 1. what the WebC engine says about that line, when it says anything
-    if (used_engine) {
-      // the compiler's path may be relative to the project root
-      char candidate[1024], full[1024];
-      if (e->path[0] == '/') snprintf(candidate, sizeof candidate, "%s", e->path);
-      else
-        snprintf(candidate, sizeof candidate, "%s/%s", root,
-                 e->path[0] == '.' && e->path[1] == '/' ? e->path + 2 : e->path);
+    // The file the compiler named, resolved against the project root: the compiler's path
+    // may be absolute, or relative to the root ("./src/server.c"), and the source line is
+    // printed for both doors — the terminal build and `webc explain` alike.
+    char candidate[1024], full[1024];
+    if (e->path[0] == '/') snprintf(candidate, sizeof candidate, "%s", e->path);
+    else
+      snprintf(candidate, sizeof candidate, "%s/%s", root,
+               e->path[0] == '.' && e->path[1] == '/' ? e->path + 2 : e->path);
+    {
       char *real = realpath(candidate, nullptr);
       if (real) {
         snprintf(full, sizeof full, "%s", real);
@@ -294,6 +337,12 @@ bool explain_compiler_output(const char *root_in, const char *compiler_output) {
       } else {
         snprintf(full, sizeof full, "%s", candidate);
       }
+    }
+    if (context) print_source_context(full, e->line, e->col);
+    char name[128];
+    const char *sentence = nullptr;
+    // 1. what the WebC engine says about that line, when it says anything
+    if (used_engine) {
       WDiags *dg = diags_of(&E, full);
       WDoc *d = doc_of(&E, full);
       if (dg && d) {
@@ -353,7 +402,12 @@ bool explain_compiler_output(const char *root_in, const char *compiler_output) {
   }
   engine_close(&E);
   arena_destroy(a);
-  if (!explained) return false;
+  // Every parsed error got its location, its source line and a sentence — the WebC
+  // engine's when it has one for the mistake, the compiler's own message otherwise.
+  // That is the complete answer, and printing the raw output after it would say the
+  // same thing twice (worse: the raw output is what made people run `sed -n '108p'`).
+  // `explained` counts only the sentences the engine supplied; the source line is part
+  // of the answer whether or not the engine had one, so it no longer gates the return.
   (void)explained;
   return true;
 }
@@ -447,7 +501,7 @@ static i32 project_scan(const char *root, bool json, bool quiet, const char *ski
         if (g->sev > WSEV_WARN) continue;
         i32 line = 0, col = 0;
         dsl_line_col(d->src, g->begin, &line, &col);
-        print_diag(rel, line, col, g->msg, g->fix_title, g->related);
+        print_diag(path, rel, line, col, g->msg, g->fix_title, g->related);
       }
     }
   }
@@ -523,7 +577,7 @@ i32 cmd_explain(const char *root, const char *self, i32 argc, char **argv) {
   if (ok) {
     if (text) fputs(text, stdout);
   } else {
-    bool annotated = explain_compiler_output(root, text ? text : "");
+    bool annotated = explain_compiler_output(root, text ? text : "", true);
     if (!annotated || raw) {
       if (text) fputs(text, stderr);
     }

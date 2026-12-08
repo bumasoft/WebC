@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -195,6 +196,7 @@ void add_card(Text title) {
 <p><code>live_json(collection)</code> encodes with the model that owns the rows, so a subscriber and a tab that just loaded the page cannot disagree about what the board is. A hand-written <code>JsonWriter</code> in the app is that function with the app's arena in it — which is how the board was written before it existed.</p>
 <ul><li>The room table is <strong>fixed at 64 rooms</strong>. A room that is evicted costs its subscribers a rejoin,<p>which is what a reconnect does anyway; a table that grows under load is what an outage is made of.</p></li><li>Publishing to nobody is not an error and not a queue. The state of record is the database, and the<p>next subscriber reads it there.</p></li><li><code>live_doc(room, key)</code> reads the room's document; <code>live_presence_count()</code> is how many are in it.</li></ul>
 <h2 id="the-client-side">The client side<a class="h-anchor" href="#the-client-side" aria-label="Link to this section">#</a></h2>
+<p><code>live_connect</code> declares, <code>live_open</code> subscribes — <strong>both, or neither</strong>. A file that declares a link and never opens it is a silent no-op: no console error, no server request, the page simply never updates. <code>webc check</code> names the plain omission, and the bridge says so at runtime when the open is hidden behind a branch. The canonical pattern is the one below: open from <code>on_ready</code>, so the stream starts after the first batch is in the document.</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/client.c — the other half of the same room
 #include &lt;webc/web.h&gt;
 #include &lt;webc/live.h&gt;
@@ -232,6 +234,7 @@ client_main {
   return 0;
 }</code></pre></div>
 <p>One link per page is the rule: a second stream is a second reconnect loop and a second generation pair. A page that needs two rooms has one screen too many.</p>
+<p>A guarded route answers an expired session with a redirect; the bridge reports it as an error, not as a page — an action whose session has expired settles with <code>redirected to /login (session expired?)</code> instead of quietly settling with the login HTML.</p>
 <h2 id="frames-and-generations">Frames and generations<a class="h-anchor" href="#frames-and-generations" aria-label="Link to this section">#</a></h2>
 <p>A stream's memory discipline is a verb, because every streaming client otherwise writes the same hundred lines by hand. <code>WFrame</code> on the server and <code>WStore</code> on the client each own <strong>two generations</strong>: the frame being built and the one still in use, so a frame's strings die when the frame after next replaces it.</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/board.c — the frame being sent, on the server
@@ -324,7 +327,7 @@ void fan_out(WRedis *r) {
 }</code></pre></div>
 <p><code>sse_send_text</code> and <code>redis_publish</code> are the two lines that make the fan-out work; the room table stays per process, which is the right granularity for presence.</p>
 <h2 id="see-also">See also<a class="h-anchor" href="#see-also" aria-label="Link to this section">#</a></h2>
-<ul><li>Reference <a href="../reference/http.html">§7d</a> — the stream pattern in full, and <code>res_sse</code>.</li><li><a href="../guides/data.html">Redis and the query cache</a> — the layer under the fan-out.</li><li><code>examples/board</code> — a live kanban with drag and drop, end to end.</li></ul>
+<ul><li>Reference <a href="../reference/http.html">§7d</a> — the stream pattern in full, and <code>res_sse</code>.</li><li><a href="../guides/data.html">Redis and the query cache</a> — the layer under the fan-out.</li><li><a href="../guides/signals.html">Signals: several pages, one module</a> — when the stream is one of<p>several pages a single client module serves.</p></li><li><code>examples/board</code> — a live kanban with drag and drop, end to end.</li></ul>
       <footer class="article__foot"><a class="editlink" href="https://github.com/bumasoft/WebC/blob/main/website/src/content/guides/live.md" target="_blank" rel="noreferrer">Edit this page on GitHub</a></footer>
       <nav class="pager" aria-label="Previous and next">
 <a class="pager__link pager__link--prev" href="../guides/data.html"><span class="pager__dir">Previous</span><span class="pager__title">Redis and the query cache</span></a>

@@ -74,6 +74,36 @@ TEST(a_type_that_lies_is_refused) {
   ASSERT_TRUE(upload_bytes_agree(str_lit("image/jpeg"), jpeg));
 }
 
+// The allow list is an exact match or nothing. A matcher that compared only *lengths*
+// (the `bare.p ? allow : allow` ternary did) accepted a same-length stranger: a 10-byte
+// "text/plain" walked through an "image/jpeg" policy, and files with no magic number are
+// governed by this matcher alone.
+TEST(a_same_length_stranger_type_is_refused) {
+  ASSERT_FALSE(upload_type_matches(str_lit("text/plain"), "image/jpeg"));
+  ASSERT_FALSE(upload_type_matches(str_lit("text/html"), "image/png"));
+  ASSERT_FALSE(upload_type_matches(str_lit("application/xyz"), "application/pdf"));
+  ASSERT_TRUE(upload_type_matches(str_lit("image/jpeg"), "image/jpeg"));
+
+  UploadPolicy pol = upload_policy(nullptr, 0);
+  pol.allow = (const char *[]){"image/jpeg"};
+  pol.allow_n = 1;
+  WPart p = file_part("cv", "notes.txt", "text/plain", str_lit("hello"));
+  WMultipart mp = {.parts = &p, .n = 1, .cap = 1};
+  Request r = req_with(&mp, 1024);
+  Upload up = upload_take(&r, "cv", &pol);
+  ASSERT_FALSE(up.ok);
+  ASSERT_STR_EQ(up.why, "that kind of file is not accepted here");
+
+  // A real PNG still passes the policy it belongs to.
+  pol.allow = (const char *[]){"image/png"};
+  WPart g = file_part("cv", "pic.png", "image/png", str_lit("\x89PNG\r\n\x1a\n0000"));
+  WMultipart mp2 = {.parts = &g, .n = 1, .cap = 1};
+  Request r2 = req_with(&mp2, 1024);
+  Upload up2 = upload_take(&r2, "cv", &pol);
+  ASSERT_TRUE(up2.ok);
+  ASSERT_STR_EQ(up2.type, "image/png");
+}
+
 TEST(a_wildcard_in_the_allow_list_means_the_whole_family) {
   ASSERT_TRUE(upload_type_matches(str_lit("image/png"), "image/*"));
   ASSERT_TRUE(upload_type_matches(str_lit("image/png; charset=binary"), "image/png"));

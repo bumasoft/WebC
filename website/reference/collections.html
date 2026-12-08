@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -175,6 +176,7 @@ for_each(t, todos) { text(&quot;%s&quot;, t-&gt;title); } // keyed by .pk, no ca
 WEBC_MAP_DEFINE(MapStrI64, map_str_i64, str, i64)
 map_str_i64_put(&amp;m, str_lit(&quot;a&quot;), 1);   // keys compared by content for str</code></pre></div>
 <p>The descriptor lives <em>inside</em> the vector, so a collection names its element type at run time: <code>json(200, &amp;todos)</code> needs no model argument, and <code>for_each</code> needs no key expression. <code>db_all(Todo)</code> returns a <code>VecTodo *</code> built the same way.</p>
+<p>A <code>Vec(T)</code> is <code>{ desc, at, n, cap, arena }</code> — five fields, and the element array is <code>at</code>. A hand-built vector in a test uses <code>.at</code>; <code>.items</code> is not a field, and the compiler says so with a field designator error that names none of the five.</p>
 <p><strong>The five primitive collections are prelude types, and <code>vec_new()</code> speaks their spelling.</strong> <code>VecI64</code>, <code>VecI32</code>, <code>VecF64</code>, <code>VecStr</code> and <code>VecBytes</code> are declared by the framework, so an empty collection of numbers is one call rather than a hand-declared type:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">VecStr *names = vec_new(str);        // the same type as VecStr
 VecI64 *ids   = vec_new(i64);        // and as VecI64

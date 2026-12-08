@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -195,6 +196,7 @@ WEBC_SECRET=&lt;32 bytes, hex&gt;          # signs sessions and cookies
 WEBC_LOG=info                        # error|warn|info|debug
 WEBC_QUERY_CACHE=1</code></pre></div>
 <p>A secret that is missing in production is a refusal to start, not a random key per boot — the failure mode of the latter is sessions that log everyone out on every deploy.</p>
+<p><code>data/.webc-secret</code> is dev-only state the dev loop writes on first boot; it never ships. If a checkout has one, it is a leftover from a dev run — do not deploy it, and do not delete it mid-project unless you mean to rotate every dev session.</p>
 <h2 id="health-metrics-and-looking-inside">Health, metrics, and looking inside<a class="h-anchor" href="#health-metrics-and-looking-inside" aria-label="Link to this section">#</a></h2>
 <div class="code" data-lang="bash"><div class="code__bar"><span class="code__lang">bash</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-bash">curl localhost:8080/health       # liveness: the route every `webc new` scaffold ships
 curl localhost:8080/readyz       # readiness: the database and Redis, if configured

@@ -24,6 +24,11 @@ version may change the surface, and `api.txt` is the diff to read when it does.
   0 failing" and exit 0 — a summary that reads as success while the suite that was meant to run
   never did. It now says `webc: no suite file matched --filter=X` and exits 1; the filter also
   narrows the JS suites the way it always narrowed the C ones.
+- **A new example: `examples/refs`** (finding #6). A library of sections and stories, and the
+  example that exists to prove the relation pattern links: a shared view reads its links with
+  `ref()`/`refs()` on both halves, no query in the view, and the wasm module resolves — the
+  framework's own `refs.c` warns through `log.c` when a relation is read without a prefetch, so
+  this is the app that makes that path real.
 
 ### Fixed
 
@@ -51,6 +56,59 @@ version may change the surface, and `api.txt` is the diff to read when it does.
   click appears to do nothing. `fetchSlot` now reports a followed redirect as the error it is:
   the slot settles with `redirected to /login (session expired?)`, the shape every app already
   handles.
+- **The job-worker entry point segfaulted at boot** (finding #4). `wc_job_worker(n)` spawned its
+  workers with a NULL function pointer — the documented entry point crashed the process, and the
+  suite never saw it because it drove `wc_job_tick()` by hand. `wc_job_worker` now spawns a real
+  worker loop: tick, and when the queue is empty, sleep 500 ms.
+- **Migrations pinned the one test connection, and `select_wait` reported a timeout it never
+  waited** (finding #11). `migrations_apply` left the session pinned, so a test suite reading the
+  database after a request starved on a connection the migrations were only borrowing; and
+  `select_wait` returned `SELECT_TIMEOUT` instantly when there was no free connection and no
+  scheduler to wait with, while the caller's "after 5000 ms" message claimed a wait that never
+  happened. The runner now gives back what it took outside a request, and the taskless wait polls
+  until the deadline — the same wait `wchan_send`/`wchan_recv` already make.
+- **Build errors printed the location but not the line** (finding #3). A failed build said
+  `./src/server.c:108:68` and left you to `sed -n '108p'` it before you could even read the
+  sentence. The diagnostic now prints one line of context, the offending line, and a caret under
+  the column, clang-style.
+- **`webc lint` accused server files of being in the client set** (finding #5). The wrong-half
+  walk checked every `.c` under `src/` against the browser-half includes, hardcoded, without
+  consulting the `server`/`shared`/`client` sets in webc.json — a server file including
+  `<webc/upload.h>` was told to "move the call into a `server` source", which it already was.
+  The walk now reads the sets: only client- or shared-set files are checked.
+- **A shared view calling `ref()`/`refs()` broke the wasm link** (finding #6). The framework's
+  `refs.c` warns through `log.c` when a relation is read without a prefetch, but `log.c` was not
+  in the frontend source set: `undefined symbol: log_write`, with the message blaming the shared
+  source that was fine. `log.c` joined the frontend set and the message now names the framework's
+  file. `examples/refs` is the app that proves it.
+- **`webc openapi` / `webc client --ts` leaked `.no_json` fields, emitted duplicate status keys,
+  and lost `json_list` element types** (finding #9). A `.no_json` field (`password_hash`) appeared
+  in the generated schema and the TS client; `/api/me` emitted `"200"` twice; `json_list` over a
+  paged read generated `items: {type: object}` where an ordered read generated the `$ref`. The
+  generators now skip `.no_json`, merge same-status keys, and keep the element type from the
+  collection descriptor.
+- **A form post that failed validation answered JSON to a browser** (findings #12/#13). `body(T)`
+  ended in a JSON 422 even for `application/x-www-form-urlencoded` posts, and the documented
+  `!body_try(...) || !form_submit(...)` guard short-circuited: `body_try` returned false first,
+  `form_submit` never filled the errors, and the 422 page showed the submitted values with no
+  error messages. `body_try` now fills the form's errors itself, so the guard works as written;
+  the sanctioned form path is `form_init` → `body_try` → `page_with(422, …)`, and the forms guide
+  teaches it.
+- **A password field rendered `type="text"`** (finding #14). The input type came from the field's
+  `.format`, which nothing told you to set — a typed password sat in the served HTML in plain
+  text. A text-kind field whose name contains `password` now renders `type="password"` by
+  default; an explicit `.format` still wins.
+- **Calling `LOG_INFO` as a function said "called object type 'u8'"** (finding #2). `LOG_INFO` is
+  a `LogLevel` enum constant; the logging macro is `log_info`. The language server now says so:
+  the `log-level-called` diagnostic names the lower-case macro that was meant.
+
+### Security
+
+- **The upload allow-list degenerated to a length comparison** (finding #7). A ternary in
+  `wc_upload_type_matches` had `allow` on both arms, so the check reduced to
+  `strlen(allow) == bare.n`: a six-byte `text/plain` was accepted against an `image/jpeg`
+  allow-list. The broken line is gone — the exact match next to it was already correct. The
+  allow-list now refuses a same-length stranger type per entry, and a real PNG still passes.
 
 ### Documentation
 
@@ -75,6 +133,11 @@ version may change the surface, and `api.txt` is the diff to read when it does.
   invalidates sessions" — was re-tested and withdrawn: the secret was always stable.)
 - The testing guide says what to do about sessions in `TEST_SETUP` (W2), and the reference's
   testing section carries the at-most-once rule (W1).
+- The auth guide's and the reference's `now()` snippets assign `time_ms()`, not `now()` — `now()`
+  returns an RFC3339 `Text` and does not compile into an `i64` column (finding #1, docs-only).
+- The views guide states the rule finding #8 earned: a view guards **every** context pointer it
+  dereferences (`c->task && c->cform`, not just `c->task`), and the crash reporter's output is the
+  debugging path (finding #8, docs-only).
 
 ## [0.1.0] — 2026-11-18
 

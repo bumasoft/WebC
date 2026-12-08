@@ -27,6 +27,12 @@ static void setup(void) {
   setenv("WEBC_QUERY_CACHE", "1", 1);
   setenv("WEBC_REDIS_NAME", "livetest", 1);
   setenv("WEBC_CACHE_TTL_MS", "60000", 1);
+  // Jitter is orthogonal to what this suite proves: `cache_expires_on_its_own` asserts a
+  // TTL of exactly the configured 300 ms, and the default 10% jitter pushes that past the
+  // bound deterministically (the jitter hash is fixed per SQL). The unit suite pins it to
+  // 0 the same way (tests/qcache_test.c); the live suite must, or it fails on a correct
+  // framework.
+  setenv("WEBC_CACHE_TTL_JITTER", "0", 1);
   g_r = redis_open(url);
   redis_set_default(g_r);
   qcache_config(60000, 262144);

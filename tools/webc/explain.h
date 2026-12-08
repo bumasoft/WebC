@@ -34,9 +34,13 @@ i32 explain_project(const char *root, bool json, bool leave_quiet);
 i32 explain_project_rest(const char *root, const char *compiler_output);
 
 // Read compiler output (`path:line:col: error: message`) and print the WebC diagnosis
-// for each line, in the same order. Returns true when it had something better to say
-// than the compiler did; false when the caller should show the raw output instead.
-bool explain_compiler_output(const char *root, const char *compiler_output);
+// for each line, in the same order: the location, the offending source line with a caret
+// under the column, and the sentence. `context` prints the source line; a captured render
+// (the dev overlay's parser) does not want it. Returns true when it rendered at least one
+// diagnostic — the caller should then not also print the raw output, which would say the
+// same thing twice; false when the output held no diagnosable line and the caller should
+// show the raw output instead.
+bool explain_compiler_output(const char *root, const char *compiler_output, bool context);
 
 // `webc explain [--json] [--raw]` — build, then explain.
 i32 cmd_explain(const char *root, const char *self, i32 argc, char **argv);

@@ -1,8 +1,13 @@
-# webc api — 1841 names, 1007 macros, 834 prototypes, 58 headers
-# of those, 267 are standard-library names (opt-in) and 1574 are core
+# webc api — 1842 names, 1007 macros, 835 prototypes, 58 headers
+# of those, 268 are standard-library names (opt-in) and 1574 are core
 # written by `webc api --write`, checked by `webc api` (P10's surface ratchet).
 # A name that leaves this file was deleted on purpose. A name that appears was
 # added — and adding one is the change the budget exists to make you think about.
+# 1842: `wc_live_never_opened` — the live module's runtime backstop: the wasm glue
+# (src/wasm_glue.c) queries it so a live channel that was never opened still resolves
+# instead of faulting. It merged in abdddb0 with a regression test (check_wiring), but
+# the ledger bump was missed here. An opt-in name, so it counts in the standard-library
+# total (267 -> 268) as well as the overall total.
 # 1841: `WEBC_VERSION`, the framework's own number, reachable from an app: the CLI, the
 # site and the editor extension all report it, so an app that wants to say which framework
 # built it should not have to re-type a literal. One macro, no function, no header.
@@ -20,7 +25,7 @@
 # module keys 4
 # module motion 5
 # module dnd 10
-# module live 20
+# module live 21
 # module csv 10
 # module richtext 7
 # module ld 9

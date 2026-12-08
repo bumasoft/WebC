@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en" data-root="../" data-page-group="Examples">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Refs · WebC</title>
+<meta name="description" content="The relation pattern in one shared view: `ref()`/`refs()` links, read on both halves.">
+<meta property="og:title" content="Refs · WebC">
+<meta property="og:description" content="The relation pattern in one shared view: `ref()`/`refs()` links, read on both halves.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="WebC">
+<meta property="og:url" content="https://bumasoft.github.io/WebC/examples/refs.html">
+<meta property="og:image" content="https://bumasoft.github.io/WebC/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="WebC — web apps in C, one language from the route to the DOM">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Refs · WebC">
+<meta name="twitter:description" content="The relation pattern in one shared view: `ref()`/`refs()` links, read on both halves.">
+<meta name="twitter:image" content="https://bumasoft.github.io/WebC/assets/og.png">
+<meta name="theme-color" content="#080a0d">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<script>
+  // The theme is set before the first paint, so a dark page never flashes white.
+  (function () {
+    try {
+      var saved = localStorage.getItem("webc-theme");
+      var theme = saved || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+      document.documentElement.dataset.theme = theme;
+    } catch (e) { document.documentElement.dataset.theme = "dark"; }
+  })();
+</script>
+</head>
+<body class="page">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html">
+    <svg class="brand__mark" viewBox="0 0 28 28" aria-hidden="true">
+      <rect x="1" y="1" width="26" height="26" rx="7" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M6 9.5 L9.6 19 L13 12.4 L16.4 19 L22 9.5" fill="none" stroke="currentColor"
+            stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span class="brand__word">WebC</span>
+    <span class="brand__ver">v0.1.0</span>
+  </a>
+
+  <nav class="topnav" aria-label="Sections">
+<a href="../docs/index.html">Docs</a>
+<a href="../guides/http.html">Guides</a>
+<a href="../reference/index.html">Reference</a>
+<a href="../examples/index.html" aria-current="true">Examples</a>
+<a href="../project/contributing.html">Project</a>
+</nav>
+
+  <div class="topbar__tools">
+    <button class="searchbtn" type="button" data-search-open aria-label="Search the documentation">
+      <svg viewBox="0 0 20 20" aria-hidden="true" class="searchbtn__icon"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13 13l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      <span class="searchbtn__text">Search</span>
+      <kbd class="searchbtn__kbd">⌘K</kbd>
+    </button>
+    <button class="iconbtn" type="button" data-theme-toggle aria-label="Switch theme" title="Switch theme">
+      <svg class="icon-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.6"/><g stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 1.6v2.2M10 16.2v2.2M1.6 10h2.2M16.2 10h2.2M3.9 3.9l1.6 1.6M14.5 14.5l1.6 1.6M16.1 3.9l-1.6 1.6M5.5 14.5l-1.6 1.6"/></g></svg>
+      <svg class="icon-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16 12.4A6.6 6.6 0 0 1 7.6 4a6.6 6.6 0 1 0 8.4 8.4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+    </button>
+    <a class="iconbtn iconbtn--gh" href="https://github.com/bumasoft/WebC" aria-label="WebC on GitHub" title="WebC on GitHub" target="_blank" rel="noreferrer">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M10 .8a9.2 9.2 0 0 0-2.9 17.9c.5.1.6-.2.6-.4v-1.5c-2.5.6-3.1-1.2-3.1-1.2-.4-1-1-1.3-1-1.3-.8-.6.1-.6.1-.6.9.1 1.4.9 1.4.9.8 1.4 2.2 1 2.7.8.1-.6.3-1 .6-1.3-2-.2-4.1-1-4.1-4.5 0-1 .3-1.8.9-2.4-.1-.2-.4-1.2.1-2.4 0 0 .8-.3 2.5 1a8.6 8.6 0 0 1 4.5 0c1.7-1.3 2.5-1 2.5-1 .5 1.2.2 2.2.1 2.4.6.6.9 1.4.9 2.4 0 3.5-2.1 4.3-4.1 4.5.3.3.6.9.6 1.7v2.5c0 .2.1.5.6.4A9.2 9.2 0 0 0 10 .8z"/></svg>
+    </a>
+    <button class="iconbtn menubtn" type="button" data-menu aria-label="Open the menu" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <div class="sidebar" data-sidebar>
+    <div class="sidebar__inner">
+      <nav class="sidenav" aria-label="Documentation">
+<div class="sidenav__group">
+<div class="sidenav__label">Start</div>
+<ul>
+<li><a href="../docs/index.html">What is WebC?</a></li>
+<li><a href="../docs/install.html">Install</a></li>
+<li><a href="../docs/quickstart.html">Quickstart</a></li>
+<li><a href="../docs/layout.html">Project layout</a></li>
+<li><a href="../docs/mental-model.html">Mental model</a></li>
+</ul></div>
+<div class="sidenav__group">
+<div class="sidenav__label">Guides</div>
+<ul>
+<li><a href="../guides/http.html">Routes, requests, responses</a></li>
+<li><a href="../guides/models.html">Models and migrations</a></li>
+<li><a href="../guides/orm.html">The ORM: filters, relations, writes</a></li>
+<li><a href="../guides/mysql.html">MySQL and MariaDB</a></li>
+<li><a href="../guides/forms.html">Forms, with and without JS</a></li>
+<li><a href="../guides/auth.html">Auth: passwords and sessions</a></li>
+<li><a href="../guides/signals.html">Signals and the DOM</a></li>
+<li><a href="../guides/components.html">Parts and components</a></li>
+<li><a href="../guides/stdlib.html">The standard library</a></li>
+<li><a href="../guides/data.html">Redis and the query cache</a></li>
+<li><a href="../guides/live.html">Real-time: SSE and live rooms</a></li>
+<li><a href="../guides/testing.html">Testing</a></li>
+<li><a href="../guides/editor.html">The editor: LSP and VS Code</a></li>
+<li><a href="../guides/agents.html">Agentic coding</a></li>
+<li><a href="../guides/api.html">The API boundary</a></li>
+<li><a href="../guides/rosetta.html">Coming from React, Solid and Next</a></li>
+<li><a href="../guides/deploy.html">Deploying</a></li>
+</ul></div>
+<div class="sidenav__group">
+<div class="sidenav__label">Reference</div>
+<ul>
+<li><a href="../reference/index.html">Reference: how to read it</a></li>
+<li><a href="../reference/house-rules.html">1. House rules</a></li>
+<li><a href="../reference/core-strings-memory-errors.html">2. Core: strings, memory, errors</a></li>
+<li><a href="../reference/collections.html">3. Collections</a></li>
+<li><a href="../reference/models.html">4. Models</a></li>
+<li><a href="../reference/json-and-forms.html">5. JSON and forms</a></li>
+<li><a href="../reference/concurrency.html">6. Concurrency</a></li>
+<li><a href="../reference/http.html">7. HTTP</a></li>
+<li><a href="../reference/middleware.html">8. Middleware</a></li>
+<li><a href="../reference/database.html">9. Database</a></li>
+<li><a href="../reference/auth.html">10. Auth</a></li>
+<li><a href="../reference/frontend-signals.html">11. Frontend: signals</a></li>
+<li><a href="../reference/frontend-dom-and-ssr.html">12. Frontend: DOM and SSR</a></li>
+<li><a href="../reference/the-browser-bridge.html">13. The browser bridge</a></li>
+<li><a href="../reference/the-cli.html">14. The CLI</a></li>
+<li><a href="../reference/testing.html">14b. Testing</a></li>
+<li><a href="../reference/ops.html">15. Ops</a></li>
+<li><a href="../reference/limits-and-deviations.html">16. Limits and deviations</a></li>
+</ul></div>
+<div class="sidenav__group">
+<div class="sidenav__label">Project</div>
+<ul>
+<li><a href="../project/contributing.html">Contributing</a></li>
+<li><a href="../project/changelog.html">Changelog</a></li>
+<li><a href="../project/security.html">Security</a></li>
+<li><a href="../project/decisions.html">Decisions</a></li>
+<li><a href="../project/roadmap.html">Roadmap</a></li>
+<li><a href="../project/about.html">About</a></li>
+</ul></div>
+<div class="sidenav__group">
+<div class="sidenav__label">Examples</div>
+<ul>
+<li><a href="../examples/index.html">All examples</a></li>
+<li><a href="../examples/hello.html">Hello</a></li>
+<li><a href="../examples/todo.html">Todo</a></li>
+<li><a href="../examples/accounts.html">Accounts</a></li>
+<li><a href="../examples/web.html">Web</a></li>
+<li><a href="../examples/js.html">JS interop</a></li>
+<li><a href="../examples/stdlib.html">Stdlib</a></li>
+<li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html" class="is-active" aria-current="page">Refs</a></li>
+<li><a href="../examples/minimal.html">Minimal</a></li>
+</ul></div>
+</nav>
+      <div class="sidebar__foot">
+        <a href="https://github.com/bumasoft/WebC" target="_blank" rel="noreferrer">Repository</a>
+        <a href="../reference/index.html">Reference</a>
+      </div>
+    </div>
+  </div>
+
+  <main class="main" id="main">
+    <div class="crumbs"><a href="../docs/index.html">Docs</a><span class="crumbs__sep">/</span><a href="../examples/index.html">Examples</a><span class="crumbs__sep">/</span><span class="crumbs__here">Refs</span></div>
+    <article class="article">
+      <h1 id="top">Refs</h1>
+<p class="lede">The relation pattern in one shared view: <code>ref()</code>/<code>refs()</code> links, read on both halves.</p>
+<div class="runbar"><code>webc dev</code><span>run it from <code>examples/refs</code></span><a class="runbar__link" href="https://github.com/bumasoft/WebC/tree/main/examples/refs">open on GitHub</a></div>
+<h2 id="file-webc-json">webc.json</h2>
+<div class="code" data-lang="json"><div class="code__bar"><span class="code__name">examples/refs/webc.json</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-json">{
+  &quot;name&quot;: &quot;refs&quot;,
+  &quot;version&quot;: &quot;0.1.0&quot;,
+  &quot;description&quot;: &quot;a library of sections and stories — the relation pattern in one view, both halves&quot;,
+  &quot;database&quot;: &quot;sqlite:data/refs.db&quot;,
+  &quot;port&quot;: 8080,
+  &quot;server&quot;: [&quot;src/server.c&quot;],
+  &quot;shared&quot;: [&quot;src/view.c&quot;],
+  &quot;client&quot;: [&quot;src/client.c&quot;],
+  &quot;boot&quot;: {
+    &quot;title&quot;: &quot;Refs&quot;,
+    &quot;lang&quot;: &quot;en&quot;,
+    &quot;css&quot;: [&quot;/public/style.css&quot;],
+    &quot;el&quot;: &quot;#root&quot;,
+    &quot;data&quot;: &quot;/api/library&quot;,
+    &quot;hydrate&quot;: true
+  }
+}</code></pre></div>
+<h2 id="file-src-client-c">src/client.c</h2>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__name">examples/refs/src/client.c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// The client half: the same view the server rendered, mounted over the page's markup,
+// hydrated from the document /api/library answers.
+//
+// The relation pattern's client side: the server's `prefetch` becomes a `wc_doc_join`
+// (the one direction — ref() answers from the links) and a `wc_many_link` per section
+// (the many direction — refs() answers from the links). After both, the view reads the
+// relation exactly as it reads it on the server: no query, one spelling.
+//
+// This file is also why the example exists: the view calls ref()/refs(), the wasm module
+// links the framework's refs.c, and refs.c's warn path needs log.c. Without log.c in
+// FRONTEND_SRC the module fails with `undefined symbol: log_write` — the finding this
+// example locks shut.
+#include &quot;refs.h&quot;
+
+#include &lt;webc/web.h&gt;
+
+// The library the view reads, and the context it reads it through. The descriptors are
+// the collections' own, so a render before the first document arrives iterates nothing
+// instead of crashing on a null descriptor.
+static VecSection g_sections = {.desc = &amp;WC_VECDESC_VecSection};
+static VecStory g_stories = {.desc = &amp;WC_VECDESC_VecStory};
+static LibraryCtx C = {.sections = &amp;g_sections, .stories = &amp;g_stories};
+
+// The document's home: two generations that take turns, so the rows a render is reading
+// outlive the frame that decoded them (fe.h's store, the same one a live board uses).
+static WStore g_room;
+
+// The seed door: WebC.start({data}) fetches /api/library and hands the document here,
+// before the first render. Decode it, rebuild the links, and the view has its rows.
+void wc_app_data(str json) {
+  if (!g_room.doc &amp;&amp; !store_init(&amp;g_room, LibraryDoc_docof(), sizeof(LibraryDoc))) return;
+  LibraryDoc *doc = store_read(&amp;g_room, json);
+  if (!doc) return; // a frame nobody can read leaves the library as it was
+  // The rows live in the store's generation, and store_read named it the epoch: the
+  // joins below and the view's ref()/refs() above all read the same tables.
+  Arena *a = store_arena(&amp;g_room);
+  // the one direction: a story's `section` holds a Section's id, so ref() can answer
+  wc_doc_join(a, Story_modelof(), &amp;WC_VECDESC_VecStory, &amp;doc-&gt;stories, &quot;section&quot;,
+              Section_modelof(), &amp;WC_VECDESC_VecSection, &amp;doc-&gt;sections);
+  // the many direction, by hand: the document carries both collections flat, and
+  // refs() reads the links wc_many_link made — the client twin of prefetch(all, …).
+  // Each section's list lives in the same generation as its rows, so the link outlives
+  // the call that made it.
+  const ManyRule *rule = wc_many_rule(&quot;Section&quot;, &quot;stories&quot;);
+  for_each(sec, doc-&gt;sections) {
+    VecStory *mine = wc_many_vec_new(rule, a);
+    for_each(st, doc-&gt;stories)
+      if (st-&gt;section == sec-&gt;id) push(*mine, *st);
+    wc_many_link(&quot;Section&quot;, sec-&gt;id, &quot;stories&quot;, mine, a);
+  }
+  g_sections = doc-&gt;sections;
+  g_stories = doc-&gt;stories;
+}
+
+client_main {
+  mount(Library, &amp;C, &quot;#root&quot;);
+  return 0;
+}</code></pre></div>
+<h2 id="file-src-refs-h">src/refs.h</h2>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__name">examples/refs/src/refs.h</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// The library's model, and the one thing both halves need to agree on: what a section
+// is, what a story is, and how they are related.
+//
+// This is the example for the relation pattern the reference teaches (§9a2/§9a3): a story
+// belongs to a section, a section has stories, and the view reads both directions with
+// `ref()` and `refs()` — no query in the view, on either half. The server half fills the
+// links with `prefetch`; the client half fills them with `wc_doc_join` and `wc_many_link`
+// over the document the server sends. One view, both halves, one declaration of the link.
+#pragma once
+
+#include &lt;webc/shared.h&gt; // core, vec, model, relations, react, dom — what both halves may use
+
+WEBC_MODEL(Section, (id, i64, .pk = true),
+                     (name, Text, .required = true, .max = 80))
+
+WEBC_MODEL(Story, (id, i64, .pk = true),
+                   (title, Text, .required = true, .max = 200),
+                   (section, i64, .not_null = true, .gte = 1))
+
+Vec(Section)
+Vec(Story)
+
+// The relation, said once: a story's `section` holds a Section's id, and a section's
+// stories are every story whose `section` is this one. `prefetch` and `refs()` both read
+// this; the view never repeats it. The Vec declarations above come first: the MANY rule
+// names VecStory's descriptor, and C wants an identifier declared before it is used.
+WEBC_MODEL_REF(Story, section, Section, id)
+WEBC_MODEL_MANY(Section, stories, Story, section)
+
+// The whole library as one document: both collections flat, the links built on arrival.
+// This is what /api/library answers and what the client half decodes — the same rows the
+// server rendered, so the hydrated page is the page the server drew.
+WEBC_DOCUMENT(LibraryDoc, (sections, VecSection), (stories, VecStory))
+
+// The view's context: the rows both halves read. One struct, so the same view renders
+// from either half; the client's join is the only difference between them.
+typedef struct LibraryCtx {
+  VecSection *sections;
+  VecStory *stories;
+} LibraryCtx;
+
+declare_view(Library, LibraryCtx);</code></pre></div>
+<h2 id="file-src-server-c">src/server.c</h2>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__name">examples/refs/src/server.c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// The server half: the same view rendered with a context, and the document the client
+// half hydrates from.
+//
+// The relation pattern, end to end: read the rows, `prefetch` the links (one query per
+// direction, however long the page), render. The view never queries — it reads the links
+// `prefetch` made, with `ref()` and `refs()`.
+#include &lt;webc/server.h&gt;
+
+#include &quot;refs.h&quot;
+
+// The whole library, in the order the page shows it. Every reader goes through this, so
+// the page, the API and the document cannot disagree.
+static VecSection *library_sections(void) {
+  return db_all_ordered(db_default(), Section, &quot;name&quot;);
+}
+static VecStory *library_stories(void) { return db_all(Story); }
+
+// The links for one request, both directions: the sections' stories, and the stories'
+// section. Two statements, however long the page — that is what prefetch promises.
+static void library_link(VecSection *sections, VecStory *stories) {
+  prefetch(sections, Section, stories);
+  prefetch(stories, Story, section);
+}
+
+GET(&quot;/&quot;) {
+  VecSection *sections = library_sections();
+  VecStory *stories = library_stories();
+  library_link(sections, stories);
+  // a named context, not a compound literal: `page()` is a macro, and a comma inside
+  // its arguments is a comma between its arguments
+  LibraryCtx ctx = {.sections = sections, .stories = stories};
+  return page(Library, &amp;ctx);
+}
+
+// The document the client half decodes: both collections flat. The client rebuilds the
+// same links from them (wc_doc_join for the one direction, wc_many_link for the many),
+// so the hydrated page is the page the server drew.
+GET(&quot;/api/library&quot;) {
+  VecSection *sections = library_sections();
+  VecStory *stories = library_stories();
+  LibraryDoc doc = {.sections = *sections, .stories = *stories};
+  return json(200, LibraryDoc_write(wc_arena_get(), &amp;doc));
+}
+
+GET(&quot;/health&quot;) { return res_text(200, &quot;ok&quot;); }</code></pre></div>
+<h2 id="file-src-view-c">src/view.c</h2>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__name">examples/refs/src/view.c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// The library page. Markup only: no handlers, no state, no database — and no query,
+// either. The links were built for this request (the server half by `prefetch`, the
+// client half by the document's join), so the view reads them with `ref()` and `refs()`
+// and renders the same markup on both halves.
+//
+// This file is the reason the example exists: a shared view that calls `ref()`/`refs()`
+// compiles into the wasm module, and the module must link. The framework's own refs.c
+// warns (through log.c) when a relation is read without a prefetch, so the browser half
+// needs log.c in its link — the finding that shipped as &quot;undefined symbol: log_write&quot;.
+#include &quot;refs.h&quot;
+
+view(Library, LibraryCtx *c) {
+  // A view guards every context pointer it dereferences: the client half renders before
+  // its first document arrives, and a null there is a segfault, not an empty page.
+  el(&quot;main&quot;) {
+    el(&quot;h1&quot;) { text(&quot;The library&quot;); }
+    if (c-&gt;sections &amp;&amp; c-&gt;stories) {
+      // the sections, each with the stories it holds — refs(), one query for the page
+      el(&quot;nav&quot;) {
+        for_each(sec, *c-&gt;sections) {
+          el(&quot;span&quot;) { class_(&quot;section&quot;);
+            text(&quot;%s&quot;, sec-&gt;name);
+            el(&quot;em&quot;) { text(&quot; %d&quot;, (int)len(*refs(Section, sec, stories))); }
+          }
+        }
+      }
+      // every story, with the section it belongs to — ref(), the link prefetch made.
+      // The row is null when nobody prefetched it; the page says so instead of crashing.
+      el(&quot;ul&quot;) { class_(&quot;stories&quot;);
+        for_each(st, *c-&gt;stories) {
+          const Section *sec = ref(Story, st, section);
+          el(&quot;li&quot;) { text(&quot;%s&quot;, st-&gt;title);
+            el(&quot;span&quot;) { class_(&quot;in&quot;); text(&quot; — %s&quot;, sec ? sec-&gt;name : &quot;no section&quot;); }
+          }
+        }
+      }
+      el(&quot;p&quot;) { class_(&quot;empty&quot;); show(len(*c-&gt;stories) == 0); text(&quot;The library is empty.&quot;); }
+    } else {
+      el(&quot;p&quot;) { text(&quot;Loading the library…&quot;); }
+    }
+  }
+}</code></pre></div>
+<h2 id="file-migrations-0001-init-sql">migrations/0001_init.sql</h2>
+<div class="code" data-lang="sql"><div class="code__bar"><span class="code__name">examples/refs/migrations/0001_init.sql</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-sql">-- The library's two tables, and the seed a first visit finds. Written by hand once,
+-- because a project's first migration is the one thing `webc migrate` cannot generate:
+-- it is the app's own history.
+create table if not exists sections (
+  id integer primary key autoincrement,
+  name text not null
+);
+create table if not exists stories (
+  id integer primary key autoincrement,
+  title text not null,
+  section integer not null references sections (id)
+);
+create index if not exists stories_section on stories (section);
+
+-- A library that opens empty shows nothing about what the relation pattern is. These
+-- are the rows a first visit finds, so the first thing you can do here is read one.
+insert into sections (id, name) values
+  (1, 'Ferry tales'),
+  (2, 'Release notes');
+insert into stories (id, title, section) values
+  (1, 'The last ferry out',        1),
+  (2, 'A harbour with no name',    1),
+  (3, 'What the tide took',        1),
+  (4, 'Version 0.1.0',             2),
+  (5, 'The relation pattern',      2);</code></pre></div>
+<p class="muted">…and 2 more files in <a href="https://github.com/bumasoft/WebC/tree/main/examples/refs">examples/refs</a>.</p>
+      <footer class="article__foot"><a class="editlink" href="https://github.com/bumasoft/WebC/tree/main/examples/refs" target="_blank" rel="noreferrer">Edit this page on GitHub</a></footer>
+      <nav class="pager" aria-label="Previous and next">
+<a class="pager__link pager__link--prev" href="../examples/board.html"><span class="pager__dir">Previous</span><span class="pager__title">Board</span></a>
+<a class="pager__link pager__link--next" href="../examples/minimal.html"><span class="pager__dir">Next</span><span class="pager__title">Minimal</span></a>
+</nav>
+    </article>
+  </main>
+
+  <div class="rail"><aside class="toc" aria-label="On this page">
+<div class="toc__label">On this page</div>
+<ul>
+<li class="toc__l2"><a href="#file-webc-json">webc.json</a></li>
+<li class="toc__l2"><a href="#file-src-client-c">src/client.c</a></li>
+<li class="toc__l2"><a href="#file-src-refs-h">src/refs.h</a></li>
+<li class="toc__l2"><a href="#file-src-server-c">src/server.c</a></li>
+<li class="toc__l2"><a href="#file-src-view-c">src/view.c</a></li>
+<li class="toc__l2"><a href="#file-migrations-0001-init-sql">migrations/0001_init.sql</a></li>
+</ul></aside></div>
+</div>
+
+<footer class="sitefoot">
+  <div class="sitefoot__in">
+    <div class="sitefoot__brand">
+      <svg class="brand__mark" viewBox="0 0 28 28" aria-hidden="true">
+        <rect x="1" y="1" width="26" height="26" rx="7" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M6 9.5 L9.6 19 L13 12.4 L16.4 19 L22 9.5" fill="none" stroke="currentColor"
+              stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div>
+        <div class="sitefoot__name">WebC</div>
+        <p>Web apps in C. Arenas instead of a collector, one set of views for both halves, and a
+           gate for every surface.</p>
+      </div>
+    </div>
+    <div class="sitefoot__cols">
+      <div>
+        <h4>Learn</h4>
+        <a href="../docs/index.html">What is WebC?</a>
+        <a href="../docs/install.html">Install</a>
+        <a href="../docs/quickstart.html">Quickstart</a>
+        <a href="../docs/mental-model.html">Mental model</a>
+      </div>
+      <div>
+        <h4>Guides</h4>
+        <a href="../guides/http.html">Routes and responses</a>
+        <a href="../guides/models.html">Models</a>
+        <a href="../guides/components.html">Parts and components</a>
+        <a href="../guides/stdlib.html">Standard library</a>
+      </div>
+      <div>
+        <h4>Deep</h4>
+        <a href="../reference/index.html">Reference</a>
+        <a href="../examples/index.html">Examples</a>
+        <a href="https://github.com/bumasoft/WebC" target="_blank" rel="noreferrer">Source</a>
+      </div>
+      <div>
+        <h4>Project</h4>
+        <a href="../project/contributing.html">Contributing</a>
+        <a href="../project/changelog.html">Changelog</a>
+        <a href="../project/roadmap.html">Roadmap</a>
+        <a href="../project/decisions.html">Decisions</a>
+        <a href="../project/security.html">Security</a>
+        <a href="../project/about.html">About</a>
+      </div>
+    </div>
+  </div>
+  <div class="sitefoot__base">
+    <span>Built from the framework's own document — <code>docs/reference.md</code> — and the examples.</span>
+    <span>Documentation for v0.1.0 · v0.1.0 · <a href="https://github.com/bumasoft/WebC/blob/main/LICENSE">Apache-2.0</a> · © 2026 Victor-Marian Bușoi</span>
+  </div>
+</footer>
+
+<dialog class="search" data-search-dialog aria-label="Search">
+  <form class="search__form" method="dialog" onsubmit="return false">
+    <svg viewBox="0 0 20 20" aria-hidden="true" class="search__icon"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13 13l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+    <input class="search__input" type="search" placeholder="Search the docs — try “arena”, “model”, “comp”" data-search-input autocomplete="off" spellcheck="false">
+    <button class="search__esc" type="button" data-search-close><kbd>esc</kbd></button>
+  </form>
+  <div class="search__results" data-search-results></div>
+  <div class="search__hint"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>↵</kbd> to open · <kbd>esc</kbd> to close</div>
+</dialog>
+
+<script src="../assets/search.js"></script>
+<script src="../assets/highlight.js"></script>
+<script src="../assets/site.js"></script>
+</body>
+</html>

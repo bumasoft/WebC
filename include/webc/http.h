@@ -73,6 +73,11 @@ struct Request {
   str body_err;   // the validation message of the last body_try(), if any
   str body_err_field; // ... and which field failed, when the model said so
   u8 body_err_kind;   // ... and its WErrKind: unparseable or invalid
+  WErrs *body_errs;   // ... and every field that failed, for the form that re-renders it
+  // The struct the request's form validates. `form_init()` sets it, and a form that is drawn
+  // after a refused post reads its errors from `body_errs` only when the two agree: a page
+  // with a create form and an edit form must not put one post's errors on the other.
+  void *form_obj;
   i32 fail_status; // set by webc_fail(): the status a panicking handler earns
   str fail_code;   // ... and its machine-readable code
   struct WMultipart *multipart; // set when the body was multipart/form-data
@@ -729,7 +734,11 @@ WEBC_MODEL_INTERNAL(RowId)
 
 // The same parse, for a handler that answers with a *page*: `body(T)` is right for
 // an API (422 and the field message), and wrong for a form, where the answer should
-// be the form again with the sentence on it. `body_try` leaves the answer to you.
+// be the form again with the sentence on it. `body_try` leaves the answer to you — it
+// is the form's path, and the only one that needs no new name: it returns false instead
+// of failing the request, and it leaves every field that failed on the request, so the
+// form a handler re-renders says what was wrong even when the handler returned before
+// `form_submit()` ever ran.
 bool wc_body_try_impl(void *out, size_t size, const WModel *m, bool form);
 Text wc_body_error(void);
 // The same failure as data: which field, and of what kind. The framework knows both

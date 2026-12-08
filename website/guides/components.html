@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -182,6 +183,7 @@ view(Felt) {
   }
 }</code></pre></div>
 <p><code>PART(Name, (arg, Type), …)</code> declares the prototype; the definition follows. That is not ceremony — the framework's own headers need the prototype to call the part from a header-declared view, and the macro keeps the two in step.</p>
+<p>A model's string field is a <code>Text</code> (<code>const char *</code>), and a field that is not <code>.required</code> can arrive NULL from the database — <code>text()</code> prints nothing for it: <code>WC_AS_STR</code> on a NULL pointer is an empty <code>str</code>, and the escapers loop the length, so the NULL is never dereferenced. No guard needed.</p>
 <h2 id="the-problem-a-part-does-not-solve">The problem a part does not solve<a class="h-anchor" href="#the-problem-a-part-does-not-solve" aria-label="Link to this section">#</a></h2>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/client.c — the state that has no answer: whose `hits` is this?
 #include &lt;webc/web.h&gt;

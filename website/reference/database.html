@@ -150,6 +150,7 @@
 <li><a href="../examples/js.html">JS interop</a></li>
 <li><a href="../examples/stdlib.html">Stdlib</a></li>
 <li><a href="../examples/board.html">Board</a></li>
+<li><a href="../examples/refs.html">Refs</a></li>
 <li><a href="../examples/minimal.html">Minimal</a></li>
 </ul></div>
 </nav>
@@ -221,7 +222,7 @@ ww_or_end(&amp;w);</code></pre></div>
 prefetch(all, Story, section);          // one extra query, for every row at once</code></pre></div>
 <p>Read it in the view, server or browser half, with no query at all:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">const Section *sec = ref(Story, st, section);   // the row, or null if nobody prefetched</code></pre></div>
-<p>The links belong to the request (they live as long as its arena does), and <code>prefetch</code> is one <code>select … where slug in (?, ?, ?)</code> however long the page is. A relation nobody prefetched reads as <code>null</code> rather than issuing a query per row — the N+1 that is invisible until the page is slow. <code>WEBC_MODEL_REF</code> is pure data, so it belongs in the shared header with the models; only <code>prefetch</code> needs a database. <code>prefetch_on(db, vec, T, field)</code> is the same on a handle you own (a test).</p>
+<p>The links belong to the request (they live as long as its arena does), and <code>prefetch</code> is one <code>select … where slug in (?, ?, ?)</code> however long the page is. A relation nobody prefetched reads as <code>null</code> rather than issuing a query per row — the N+1 that is invisible until the page is slow. <code>WEBC_MODEL_REF</code> is pure data, so it belongs in the shared header with the models; only <code>prefetch</code> needs a database. <code>prefetch_on(db, vec, T, field)</code> is the same on a handle you own (a test). The whole pattern in one shared view, both halves, is <code>examples/refs</code> — the example that proves a <code>ref()</code>/<code>refs()</code> view links for wasm.</p>
 <p>Postgres speaks protocol v3 with SCRAM-SHA-256 authentication; there is no libpq. It is tested against a real server: <code>make pg-test</code> starts a throwaway postgres in docker, runs <code>tests/db_parity_test.c</code> (the same story through every driver it can reach, compared field by field) and both example suites against it, then removes the container. <code>make mysql-test</code> is the same for MySQL 8 (§9a5). Without docker but with a server, set <code>WEBC_PG_URL</code>. An app's own tests run on postgres with <code>WEBC_TEST_DB=postgres://… webc test</code>.</p>
 <h2 id="9a3-the-other-direction-a-section-s-stories-still-one-query">9a3. The other direction: a section's stories, still one query<a class="h-anchor" href="#9a3-the-other-direction-a-section-s-stories-still-one-query" aria-label="Link to this section">#</a></h2>
 <p><code>WEBC_MODEL_REF</code> answers &quot;what is this row's section&quot; with one row. The reverse question has its own declaration, because it is a different question with a different result:</p>

@@ -234,12 +234,21 @@ static void model_add(WFacts *F, i32 fi, const WSrc *s, const WRegion *r, bool i
       if (fk) f.kind = dup(F->a, s->text + fk->off, fk->len);
     }
     if (np >= 3) {
-      // `.pk = true, .max = 200` — the span from the first qualifier to the last,
-      // because dsl_split cuts on commas and a tuple's qualifiers are comma-separated
+      // `.pk = true, .max = 200` — the span from the first qualifier to the end of the
+      // tuple, because dsl_split cuts on commas and a tuple's qualifiers are comma-separated
       // too: reading parts[2] alone kept the first and dropped the rest, which is why
       // `.max` never reached the facts (and `webc openapi` had nothing to generate
-      // a `maxLength` from).
-      f.quals = dup(F->a, s->text + parts[2].begin, parts[np - 1].end - parts[2].begin);
+      // a `maxLength` from). The span ends at the tuple's closing paren, not at
+      // parts[np-1]: dsl_split caps at four parts, so a field with three qualifiers
+      // (`.required`, `.max`, `.no_json`) lost everything past the cap — and `.no_json`
+      // is the one qualifier that changes the *shape*: without it `webc openapi` and
+      // `webc client --ts` advertised a field the wire never carries (finding #9).
+      u32 qend = fa->end - 1; // the ')' that closes the field tuple
+      while (qend > parts[2].begin &&
+             (s->text[qend - 1] == ' ' || s->text[qend - 1] == '\t' ||
+              s->text[qend - 1] == '\n' || s->text[qend - 1] == '\r' || s->text[qend - 1] == ','))
+        qend--;
+      f.quals = dup(F->a, s->text + parts[2].begin, qend - parts[2].begin);
       // `.pk = true` and friends, read as text: the qualifier vocabulary is closed
       // and a substring search over three characters is exact enough for a flag.
       const char *q = f.quals;
@@ -424,13 +433,16 @@ static void extract(WFacts *F, i32 fi, const WSrc *s, const WScan *sc) {
       if (!list) {
         t = first;
       } else {
-        i32 n_ident = 0;
-        for (i32 k = 0; k < s->ntok; k++) {
-          const WTok *q = &s->tok[k];
-          if (q->off >= r->arg[1].begin && q->off < r->arg[1].end && q->kind == WT_IDENT)
-            n_ident++;
-        }
-        t = n_ident ? ident_in(s, r->arg[1].begin, r->arg[1].end, n_ident - 1) : nullptr;
+        // The element type comes from the collection's descriptor, not from whichever
+        // identifier happens to be last: `db_page(db, Story, &w, &pg)` ends in `pg`, and
+        // the last-identifier rule read that as the element — so json_list over a paged
+        // read generated `items: {type: object}` while over db_all_ordered it kept the
+        // $ref (finding #9). Every collection reader takes the model after the db handle:
+        // the second identifier when there is one (`db_all(db, T)`), the first when there
+        // is not (`db_all(T)`). Whether the name is a model is the emitter's question,
+        // asked once the whole project is in the index.
+        const WTok *q2 = ident_in(s, r->arg[1].begin, r->arg[1].end, 2);
+        t = q2 ? q2 : ident_in(s, r->arg[1].begin, r->arg[1].end, 1);
       }
       i32 status = 0;
       for (u32 k = r->arg[0].begin; k + 1 < r->arg[0].end; k++) {
