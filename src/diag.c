@@ -344,19 +344,19 @@ static str probe_val(const WField *f, const void *obj) {
   switch (f->kind) {
   case WK_I8: case WK_I16: case WK_I32: case WK_I64:
   case WK_U8: case WK_U16: case WK_U32: case WK_U64:
-    return wc_as_str_ptr(fmt("%lld", (long long)wfield_get_i64(f, obj)));
+    return fmt_s("%lld", (long long)wfield_get_i64(f, obj));
   case WK_F32: case WK_F64:
-    return wc_as_str_ptr(fmt("%g", wfield_get_f64(f, obj)));
+    return fmt_s("%g", wfield_get_f64(f, obj));
   case WK_BOOL:
-    return wc_as_str_ptr(fmt("%s", wfield_get_bool(f, obj) ? "true" : "false"));
+    return fmt_s("%s", wfield_get_bool(f, obj) ? "true" : "false");
   case WK_STR: case WK_TEXT: {
     str s = wfield_get_str(f, obj);
-    return wc_as_str_ptr(fmt("\"%.*s\"", (int)s.n, s.p ? s.p : ""));
+    return fmt_s("\"%.*s\"", (int)s.n, s.p ? s.p : "");
   }
   case WK_ENUM:
-    return wc_as_str_ptr(fmt("\"%s\"", wc_enum_name(f->en, (i32)wfield_get_i64(f, obj))));
+    return fmt_s("\"%s\"", wc_enum_name(f->en, (i32)wfield_get_i64(f, obj)));
   case WK_BYTES:
-    return wc_as_str_ptr(fmt("<%d bytes>", (int)wfield_get_bytes(f, obj).n));
+    return fmt_s("<%d bytes>", (int)wfield_get_bytes(f, obj).n);
   case WK_VEC: {
     const WVecDesc *d = f->vec;
     if (!d) return str_lit("[]");
@@ -447,16 +447,16 @@ static bool probe_field_ok(const WField *f, const void *w, const void *r, i64 id
   if (f->q.pk && WC_KIND_IS_INT(f->kind)) {
     i64 got = wfield_get_i64(f, r);
     if (got != id) {
-      *wrote = wc_as_str_ptr(fmt("%lld", (long long)id));
-      *read = wc_as_str_ptr(fmt("%lld", (long long)got));
+      *wrote = fmt_s("%lld", (long long)id);
+      *read = fmt_s("%lld", (long long)got);
       return false;
     }
     // `.no_auto = true`: the app assigned this key, so the row must come back under the
     // key the app chose — a row under a database-assigned rowid is the corruption
     // `.no_auto` exists to prevent.
     if (f->q.no_auto && id != PROBE_KEY) {
-      *wrote = wc_as_str_ptr(fmt("%lld", (long long)PROBE_KEY));
-      *read = wc_as_str_ptr(fmt("%lld", (long long)id));
+      *wrote = fmt_s("%lld", (long long)PROBE_KEY);
+      *read = fmt_s("%lld", (long long)id);
       return false;
     }
     return true;
@@ -464,8 +464,8 @@ static bool probe_field_ok(const WField *f, const void *w, const void *r, i64 id
   if (WC_KIND_IS_INT(f->kind)) {
     i64 a = wfield_get_i64(f, w), b = wfield_get_i64(f, r);
     if (a != b) {
-      *wrote = wc_as_str_ptr(fmt("%lld", (long long)a));
-      *read = wc_as_str_ptr(fmt("%lld", (long long)b));
+      *wrote = fmt_s("%lld", (long long)a);
+      *read = fmt_s("%lld", (long long)b);
       return false;
     }
     return true;
@@ -473,8 +473,8 @@ static bool probe_field_ok(const WField *f, const void *w, const void *r, i64 id
   if (f->kind == WK_F32 || f->kind == WK_F64) {
     f64 a = wfield_get_f64(f, w), b = wfield_get_f64(f, r);
     if (a != b) {
-      *wrote = wc_as_str_ptr(fmt("%g", a));
-      *read = wc_as_str_ptr(fmt("%g", b));
+      *wrote = fmt_s("%g", a);
+      *read = fmt_s("%g", b);
       return false;
     }
     return true;
@@ -482,8 +482,8 @@ static bool probe_field_ok(const WField *f, const void *w, const void *r, i64 id
   if (f->kind == WK_BOOL) {
     bool a = wfield_get_bool(f, w), b = wfield_get_bool(f, r);
     if (a != b) {
-      *wrote = wc_as_str_ptr(fmt("%s", a ? "true" : "false"));
-      *read = wc_as_str_ptr(fmt("%s", b ? "true" : "false"));
+      *wrote = fmt_s("%s", a ? "true" : "false");
+      *read = fmt_s("%s", b ? "true" : "false");
       return false;
     }
     return true;
@@ -537,9 +537,28 @@ bool webc_schema_probe(void) {
     printf("  probe          cannot open the scratch database (data/probe.db)\n");
     return false;
   }
-  // Foreign keys are on by default, and the probe's tables stand alone: a `.references`
-  // column points at a table the scratch database does not carry. The probe tests that
-  // writes persist, not that the schema enforces referential integrity.
+  // Pin this task's connection to the scratch database for the length of the probe. A
+  // session is the framework's own "one connection, one task" mechanism, and every
+  // statement the probe issues then rides it: the pragma below, the DDL, the inserts and
+  // the read-backs all land on the same connection, whatever the pool size. Without the
+  // pin the pool hands each statement a different connection — the pragma sticks to the
+  // one it ran on, the inserts land on another, and a `.references` model fails with
+  // "no such table" on a connection where foreign keys are still enforced.
+  WDB *prev_default = db_default();
+  db_set_default(db);
+  WDbSession *session = db_session(nullptr);
+  db_set_default(prev_default);
+  if (!session) {
+    printf("  probe          cannot pin a connection to the scratch database\n");
+    db_close(db);
+    return false;
+  }
+  // Foreign keys are on by default — the driver opens every connection with them on —
+  // and the probe's tables stand alone: a `.references` column points at a table the
+  // scratch database does not carry. The probe tests that writes persist, not that the
+  // schema enforces referential integrity, so enforcement goes off. The pin above is
+  // what makes that stick: the pragma reaches only the connection it runs on, and the
+  // pin is what makes that connection the one every probe statement uses.
   WRes fk = db_exec_sql(db, "pragma foreign_keys=off");
   wres_free(&fk);
   Arena *a = arena_new_labeled(256 * 1024, "probe");
@@ -604,7 +623,7 @@ bool webc_schema_probe(void) {
       if (!r.ok || r.nrows == 0) {
         printf("  probe          %-16s FAILED: no row under the key %lld the insert returned\n",
                m->name, (long long)id);
-        probe_emit(m->name, "fail", 0, "id", wc_as_str_ptr(fmt("%lld", (long long)id)),
+        probe_emit(m->name, "fail", 0, "id", fmt_s("%lld", (long long)id),
                    str_lit("nothing"));
         wres_free(&r);
         nfail++;
@@ -642,6 +661,7 @@ bool webc_schema_probe(void) {
     }
   }
   db_rollback(db);
+  db_session_release(); // the pinned connection goes back before the handle is freed
   db_close(db);
   wc_arena_swap(prev);
   arena_destroy(a);
@@ -653,7 +673,8 @@ bool webc_schema_probe(void) {
 // `WEBC_MODEL_DUMP=Post`: one model as JSON, for `webc scaffold`. The descriptor is the only
 // place the truth lives, and it lives in the app's process — so the command that generates
 // code from a model runs the app, the same way the schema check does.
-bool webc_model_dump(const char *name, FILE *out) {  const WModel *m = nullptr;
+bool webc_model_dump(const char *name, FILE *out) {
+  const WModel *m = nullptr;
   for (i32 i = 0; i < model_registry_count(); i++)
     if (strcmp(model_registry_at(i)->name, name) == 0) m = model_registry_at(i);
   if (!m) {

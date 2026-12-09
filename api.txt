@@ -1,8 +1,14 @@
-# webc api — 1843 names, 1007 macros, 836 prototypes, 58 headers
-# of those, 268 are standard-library names (opt-in) and 1575 are core
+# webc api — 1844 names, 1007 macros, 837 prototypes, 58 headers
+# of those, 268 are standard-library names (opt-in) and 1576 are core
 # written by `webc api --write`, checked by `webc api` (P10's surface ratchet).
 # A name that leaves this file was deleted on purpose. A name that appears was
 # added — and adding one is the change the budget exists to make you think about.
+# 1844: `webc_schema_probe` — the schema stage's semantic half, beside `webc_schema_report`:
+# one instance per model, written through the real insert path into a scratch database and
+# read back by the key the insert returned. `webc check` reaches it through the boot
+# diagnostics; the name is declared so the probe's own test (tests/schema_probe_test.c,
+# tests/schema_probe_fail_test.c) can run it directly — a gate's regression tests have to
+# be able to run the gate.
 # 1843: `db_insert_` — the function `db_insert` expands to. It writes the new key back into
 # the model's pk field, which is what `db_save_` has always done; before it the macro threw
 # the key away and `obj.id` stayed 0 after a successful insert. One name, one bug closed.
@@ -1745,6 +1751,7 @@ webc_routes_dump
 webc_running
 webc_schema_diff
 webc_schema_plan
+webc_schema_probe
 webc_schema_report
 webc_seed
 webc_serve
