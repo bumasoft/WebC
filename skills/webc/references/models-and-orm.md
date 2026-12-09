@@ -802,7 +802,7 @@ Qualifiers (all designated initialisers, so the compiler checks them):
 | qualifier | meaning |
 |---|---|
 | `.pk = true` | primary key; an integer pk is assigned by the database |
-| `.auto = false` | an integer pk the app assigns; use for a relation-as-pk (one-to-one keyed by its FK). Without it the database assigns the key and the column is omitted from the INSERT |
+| `.no_auto = true` | an integer pk the app assigns; use for a relation-as-pk (one-to-one keyed by its FK). Without it the database assigns the key and the column is left out of the INSERT |
 | `.required = true` | must be present and non-empty |
 | `.not_null = true` | same, spelled for rows rather than bodies |
 | `.unique = true` | declared in generated SQL; enforced by the database |
@@ -902,8 +902,8 @@ foreign-key column is written; `prefetch` reads it, `ref()`/`refs()` read the li
 [The ORM](../website/src/content/guides/orm.md) is the walk through.
 
 **A one-to-one keyed by its own FK is a relation that is also a pk.** A profile table whose
-row *is* its user — `(user_id, i64, .pk = true, .references = "users(id)", .auto = false)` —
-is the app assigning the key, not the database: `.auto = false` keeps the column in the
+row *is* its user — `(user_id, i64, .pk = true, .references = "users(id)", .no_auto = true)` —
+is the app assigning the key, not the database: `.no_auto = true` keeps the column in the
 INSERT, so the row's identity is the relation and a second insert with the same id conflicts
 instead of quietly minting a rowid. Without it the database assigns the key and the
 one-to-one becomes a one-to-many nobody asked for.
