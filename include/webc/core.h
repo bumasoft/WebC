@@ -182,8 +182,14 @@ void wvec_push_impl(void *at_p, i32 *n, i32 *cap, size_t elem_size, Arena *a, co
 // framework's own headers format through fmt_s(...).p — the same wc_alloc path, the same
 // NUL terminator — so the deprecation stays a signal aimed at app code, not at the
 // macros apps are told to use.
-Text  fmt(const char *spec, ...) __attribute__((format(printf, 1, 2)))
-    __attribute__((deprecated("use fmt_s: it returns str")));
+//
+// Keep this declaration on one line: `webc api` counts single-line declarations, and
+// the wrapped form of 1.3 dropped fmt off the ledger while the function stayed — the
+// ratchet stopped guarding a name that was still there. clang-format off keeps
+// `make fmt` from wrapping it back.
+// clang-format off
+Text fmt(const char *spec, ...) __attribute__((format(printf,1,2),deprecated("use fmt_s: it returns str")));
+// clang-format on
 str   fmt_s(const char *spec, ...) __attribute__((format(printf, 1, 2))); // the same, as a str
 
 // ---------------------------------------------------------------- numbers as text

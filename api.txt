@@ -1,8 +1,27 @@
-# webc api — 1916 names, 1074 macros, 842 prototypes, 59 headers
-# of those, 271 are standard-library names (opt-in) and 1645 are core
+# webc api — 1917 names, 1074 macros, 843 prototypes, 59 headers
+# of those, 271 are standard-library names (opt-in) and 1646 are core
 # written by `webc api --write`, checked by `webc api` (P10's surface ratchet).
 # A name that leaves this file was deleted on purpose. A name that appears was
 # added — and adding one is the change the budget exists to make you think about.
+# 1917: `fmt` returns to the ledger — it never left the surface, only the scanner's
+# sight: the 1.3 deprecation wrapped the declaration onto two lines, and `webc api`
+# counts single-line declarations, so fmt left the ledger while still existing. The
+# declaration is single-line again (clang-format off keeps it that way); the budget
+# pays for the name the ratchet had stopped guarding.
+# 1916: `re_compile`, `re_match`, `re_error` — the re module's three (SPEC §12i's
+# shelf): the matcher an app reaches for when a hand-rolled list match grows up, and
+# the name of the feature it refuses.
+# 1916: `WEBC_ENUM_PREFIXED`, `WC_ENUM_MEMBER_P`, `wc_enum_register` — enum member
+# collisions warn at boot (SPEC §4, dx 1.2): the collision registry, and the prefix
+# that namespaces two enums whose C names would collide while the wire names stay bare.
+# 1916: `WC_MAP2_S` and its 64 arities — WC_MAP_S with the prefix carried through the
+# member list, so WEBC_ENUM_PREFIXED can expand a prefixed enum (SPEC §4).
+# 1916: `auth_session_ttl`, `auth_set_session_ttl` — the session TTL is configurable
+# (SPEC §10, dx 2.2): WEBC_SESSION_TTL is read once per process, and a login can ask
+# for a lifetime of its own.
+# 1916: `str_split`, `str_join` — index-based split and join (SPEC §2, dx 2.3): the
+# pair every app hand-rolls, and the hand-rolled form underflows on a trailing
+# separator.
 # 1842: `wc_live_never_opened` — the live module's runtime backstop: the wasm glue
 # (src/wasm_glue.c) queries it so a live channel that was never opened still resolves
 # instead of faulting. It merged in abdddb0 with a regression test (check_wiring), but
@@ -922,6 +941,7 @@ fd_park_counts
 field_value
 file
 first
+fmt
 fmt_date
 fmt_date_iso
 fmt_num
