@@ -104,7 +104,7 @@ static inline void wc_meter(const char *label, i64 value, i64 max, Text readout,
       class_("meter-track");
       el("i") {
         class_(cls ? cls : "");
-        style(fmt("width:%lld%%", (long long)(max ? value * 100 / max : 0)));
+        style(fmt_s("width:%lld%%", (long long)(max ? value * 100 / max : 0)).p);
       }
     }
   }
@@ -194,7 +194,7 @@ static inline void wc_empty(Text title, Text body, const char *hook, Text action
 // skeleton for a forty-row table is a lie the layout tells.
 static inline void wc_skeleton(const char *kind, i32 lines) {
   el("div") {
-    class_(classes("skel", kind && *kind ? fmt("skel-%s", kind) : ""));
+    class_(classes("skel", kind && *kind ? fmt_s("skel-%s", kind).p : ""));
     attr("aria-hidden", "true");
     for (i32 i = 0; i < (lines > 0 ? lines : 1); i++) el("i");
   }

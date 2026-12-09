@@ -609,21 +609,34 @@ str fmt_s(const char *spec, ...) {
   return (str){out, (size_t)n};
 }
 
-Text fmt(const char *spec, ...) {
-  va_list ap;
-  va_start(ap, spec);
+// The implementation behind fmt(): the framework's own code formats Text through this,
+// so the deprecation that exists to catch app mistakes (a Text handed where a str is
+// wanted) does not fire on the framework's own call sites.
+static Text wc_fmt_impl(const char *spec, va_list ap) {
   va_list cp;
   va_copy(cp, ap);
   int n = vsnprintf(nullptr, 0, spec, cp);
   va_end(cp);
-  if (n < 0) {
-    va_end(ap);
-    return "";
-  }
+  if (n < 0) return "";
   char *out = wc_alloc((size_t)n + 1);
   vsnprintf(out, (size_t)n + 1, spec, ap);
-  va_end(ap);
   return out;
+}
+
+Text wc_fmt_text(const char *spec, ...) {
+  va_list ap;
+  va_start(ap, spec);
+  Text r = wc_fmt_impl(spec, ap);
+  va_end(ap);
+  return r;
+}
+
+Text fmt(const char *spec, ...) {
+  va_list ap;
+  va_start(ap, spec);
+  Text r = wc_fmt_impl(spec, ap);
+  va_end(ap);
+  return r;
 }
 
 Text text_copy(const char *s) {
@@ -664,7 +677,7 @@ Text fmt_num_u(u64 v) {
 
 Text fmt_money_c(double v, const char *sym) {
   const char *s = sym ? sym : "$";
-  if (v > -0.5 && v < 0.5) return fmt("%s0", s); // under half a unit is no money at all
+  if (v > -0.5 && v < 0.5) return wc_fmt_text("%s0", s); // under half a unit is no money at all
   bool neg = v < 0;
   double a = neg ? -v : v;
   size_t sl = strlen(s);
@@ -695,7 +708,7 @@ Text fmt_compact(double v) {
   else if (a >= 1e9)  { unit = "B"; scale = 1e9; }
   else if (a >= 1e6)  { unit = "M"; scale = 1e6; }
   else if (a >= 1e3)  { unit = "k"; scale = 1e3; }
-  if (!*unit) return fmt("%g", v);
+  if (!*unit) return wc_fmt_text("%g", v);
   double s = v / scale;
   double as = s < 0 ? -s : s;
   char *out = wc_alloc(32);

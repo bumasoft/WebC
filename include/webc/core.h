@@ -175,7 +175,15 @@ char *str_cdup(Arena *a, str s);   // NUL-terminated copy of a str (a or heap)
 // The one growth routine every Vec(T) uses: element size is a parameter, so no
 // collection needs a generated push function.
 void wvec_push_impl(void *at_p, i32 *n, i32 *cap, size_t elem_size, Arena *a, const void *elem);
-Text  fmt(const char *spec, ...) __attribute__((format(printf, 1, 2)));
+// `fmt` returns a Text (a `const char *`) while every string-taking API takes a `str`;
+// the mistake — handing a fmt() result to something that wants a str — compiles with a
+// wall of type errors and no hint of the fix. Deprecated until the next major, when it
+// returns str like fmt_s and fmt_s becomes the alias (SPEC §2, dx spec 1.3). The
+// framework's own headers format through fmt_s(...).p — the same wc_alloc path, the same
+// NUL terminator — so the deprecation stays a signal aimed at app code, not at the
+// macros apps are told to use.
+Text  fmt(const char *spec, ...) __attribute__((format(printf, 1, 2)))
+    __attribute__((deprecated("use fmt_s: it returns str")));
 str   fmt_s(const char *spec, ...) __attribute__((format(printf, 1, 2))); // the same, as a str
 
 // ---------------------------------------------------------------- numbers as text

@@ -13,6 +13,8 @@
 #include <webc/gzip.h>
 #include <webc/task.h>
 
+#include "internal.h" // wc_fmt_text: the framework's own Text formatter, un-deprecated
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -300,8 +302,9 @@ static bool mw_recover_fn(Request *req, void *ctx, WNext *next) {
     // ("internal error") so a broken handler cannot leak its internals to a stranger — the
     // route, the method and the id are not internals, they are the part that makes the
     // report usable.
-    Text why = req->fail_status ? fmt("%s", wc_panic_message()) : fmt("internal error");
-    Text full = fmt("%s — %s %s (route %s, id %s)", why,
+    Text why = req->fail_status ? wc_fmt_text("%s", wc_panic_message())
+                                : wc_fmt_text("internal error");
+    Text full = wc_fmt_text("%s — %s %s (route %s, id %s)", why,
                     req->method.p ? req->method.p : "?", req->path.p,
                     str_cstr(req->arena, route),
                     req->request_id.p ? req->request_id.p : "?");
