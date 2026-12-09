@@ -9,11 +9,18 @@
 //
 //   model registry     every WEBC_MODEL registers itself at load time
 //   webc_schema_report models vs. the tables that actually exist
+//   webc_schema_probe  one instance per model, written and read back: the gate that
+//                      proves writes persist (WEBC_SCHEMA_PROBE, beside WEBC_SCHEMA_CHECK)
 //   seed_from_json     a JSON array of objects into a model's table
 //
 // `webc check` and `webc seed` re-execute the built binary with WEBC_SCHEMA_CHECK /
 // WEBC_SEED set; webc_boot_diagnostics() answers and exits. The app keeps its own
 // main() and its own boot hook, and the framework gets to see the real models.
+// The system headers first: the framework's `select` macro (task.h) is function-like,
+// and <unistd.h> declares POSIX's `select` — in this order the declaration wins.
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <webc/server.h>
 #include <webc/web.h>
 
@@ -57,8 +64,10 @@ static bool check_model(WDB *db, const WModel *m, i32 *missing_cols, i32 *missin
       buf_printf(plan, "%s;\n",
                  str_cstr(wc_arena_get(), model_sql_create_table(wc_arena_get(), m, table)));
     } else {
-      printf("  %-16s table \"%s\" is missing      → run `webc migrate diff --write`\n", m->name,
-             table);
+      printf("  %-16s table \"%s\" does not exist  → run `webc migrate diff --write`, or\n",
+             m->name, table);
+      printf("  %-16s   name the table yourself: WEBC_MODEL_TABLE(%s, \"<table>\")\n", "",
+             m->name);
       printf("  %-16s   create table %s (\n", "", table);
       for (i32 i = 0; i < m->n; i++)
         printf("  %-16s     %s %.*s%s\n", "", model_column_name(&m->fields[i]),
@@ -188,11 +197,463 @@ bool webc_schema_diff(WDB *db, FILE *out) {
   return false;
 }
 
+// ---------------------------------------------------------------- round-trip probe
+//
+// `WEBC_SCHEMA_PROBE=1`, set by `webc check` beside WEBC_SCHEMA_CHECK: the schema report
+// compares fields to columns, and a shape check is green while a write silently does not
+// persist. The probe is the semantic half — one minimal valid instance per model, written
+// through the real insert path into a scratch database (data/probe.db, fresh per check,
+// never the app's dev database), read back by the key the insert returned, every field
+// compared, then rolled back so nothing is left behind even if the probe crashes.
+//
+// A mismatch is a hard failure naming the model, the field and both values. This is the
+// gate that proves writes persist: a Vec that binds NULL, a row that cannot be found by
+// the key its insert returned, a primary key the insert left to the database — all fail
+// here by construction, where the field/column comparison cannot see any of them.
+
+#define PROBE_KEY 987654321LL // synthetic: far from any rowid a fresh table hands out
+#define PROBE_STR "probe"
+
+// One machine-readable verdict per model, for `webc check --json`: the tool parses these
+// lines out of the schema stage's output, so the shape is a contract.
+static void probe_emit(const char *model, const char *status, i32 fields, const char *field,
+                       str wrote, str read) {
+  JsonWriter w;
+  jw_init(&w, wc_arena_get(), 256);
+  jw_obj_begin(&w);
+  jw_key(&w, "model");
+  jw_cstr(&w, model);
+  jw_key(&w, "status");
+  jw_cstr(&w, status);
+  if (fields > 0) {
+    jw_key(&w, "fields");
+    jw_i32(&w, fields);
+  }
+  if (field) {
+    jw_key(&w, "field");
+    jw_cstr(&w, field);
+  }
+  if (wrote.p) {
+    jw_key(&w, "wrote");
+    jw_str(&w, wrote);
+  }
+  if (read.p) {
+    jw_key(&w, "read");
+    jw_str(&w, read);
+  }
+  jw_obj_end(&w);
+  str s = jw_finish(&w);
+  printf("WEBC_PROBE %.*s\n", (int)s.n, s.p);
+}
+
+// One element of a `.json_array` Vec: the probe writes one, so the read-back has something
+// to lose if the column binds NULL.
+static void probe_vec_one(const WField *f, void *obj, Arena *a) {
+  const WVecDesc *d = f->vec;
+  char *vs = (char *)obj + f->off;
+  char **at = (char **)(vs + d->off_at);
+  i32 *n = (i32 *)(vs + d->off_n);
+  i32 *cap = (i32 *)(vs + d->off_cap);
+  Arena **ap = (Arena **)(vs + d->off_arena);
+  if (!*ap) *ap = a;
+  char elem[64] = {0};
+  switch (d->elem_kind) {
+  case WK_STR: {
+    str s = str_lit(PROBE_STR);
+    memcpy(elem, &s, sizeof s);
+    break;
+  }
+  case WK_TEXT: {
+    const char *t = PROBE_STR;
+    memcpy(elem, &t, sizeof t);
+    break;
+  }
+  case WK_BOOL: {
+    bool b = true;
+    memcpy(elem, &b, sizeof b);
+    break;
+  }
+  case WK_F32: {
+    f32 v = 1.5f;
+    memcpy(elem, &v, sizeof v);
+    break;
+  }
+  case WK_F64: {
+    f64 v = 1.5;
+    memcpy(elem, &v, sizeof v);
+    break;
+  }
+  default: {
+    i64 v = 7;
+    size_t cn = sizeof v < d->elem_size ? sizeof v : d->elem_size;
+    memcpy(elem, &v, cn);
+    break;
+  }
+  }
+  wvec_push_impl(at, n, cap, d->elem_size, *ap, elem);
+}
+
+// The minimal valid instance: required fields get synthetic values, every persisted Vec
+// field gets one element, an integer pk gets a synthetic key, enums member 0.
+static void probe_fill(Arena *a, const WModel *m, void *obj) {
+  for (i32 i = 0; i < m->n; i++) {
+    const WField *f = &m->fields[i];
+    switch (f->kind) {
+    case WK_I8: case WK_I16: case WK_I32: case WK_I64:
+    case WK_U8: case WK_U16: case WK_U32: case WK_U64:
+      wfield_set_i64(f, obj, f->q.pk ? PROBE_KEY : 7);
+      break;
+    case WK_F32: case WK_F64:
+      wfield_set_f64(f, obj, 1.5); // exact in binary: a float round-trip has no tolerance
+      break;
+    case WK_BOOL:
+      wfield_set_bool(f, obj, true);
+      break;
+    case WK_STR:
+      wfield_set_str(a, f, obj, str_lit(PROBE_STR));
+      break;
+    case WK_TEXT: {
+      const char **t = (const char **)((char *)obj + f->off);
+      *t = PROBE_STR;
+      break;
+    }
+    case WK_ENUM:
+      wfield_set_i64(f, obj, 0); // member 0: the set's first name, on the wire and back
+      break;
+    case WK_BYTES: {
+      static const char pb[] = PROBE_STR;
+      Bytes *b = (Bytes *)((char *)obj + f->off);
+      *b = (Bytes){(char *)pb, sizeof pb - 1};
+      break;
+    }
+    case WK_VEC:
+      // one element, but only where the column persists it: a Vec without `.json_array`
+      // is wire-only and binds NULL by design, and a Vec of models is not a scalar column
+      if (f->q.json_array && f->vec && f->vec->elem_kind != WK_MODEL && f->vec->elem_size <= 64)
+        probe_vec_one(f, obj, a);
+      break;
+    default:
+      break; // WK_MODEL: not a column, stays zero
+    }
+  }
+}
+
+// A field's value as text, for the failure message: what was written against what came
+// back, in the terms the model itself uses (an enum by its name, a Vec as its JSON).
+static str probe_val(const WField *f, const void *obj) {
+  switch (f->kind) {
+  case WK_I8: case WK_I16: case WK_I32: case WK_I64:
+  case WK_U8: case WK_U16: case WK_U32: case WK_U64:
+    return wc_as_str_ptr(fmt("%lld", (long long)wfield_get_i64(f, obj)));
+  case WK_F32: case WK_F64:
+    return wc_as_str_ptr(fmt("%g", wfield_get_f64(f, obj)));
+  case WK_BOOL:
+    return wc_as_str_ptr(fmt("%s", wfield_get_bool(f, obj) ? "true" : "false"));
+  case WK_STR: case WK_TEXT: {
+    str s = wfield_get_str(f, obj);
+    return wc_as_str_ptr(fmt("\"%.*s\"", (int)s.n, s.p ? s.p : ""));
+  }
+  case WK_ENUM:
+    return wc_as_str_ptr(fmt("\"%s\"", wc_enum_name(f->en, (i32)wfield_get_i64(f, obj))));
+  case WK_BYTES:
+    return wc_as_str_ptr(fmt("<%d bytes>", (int)wfield_get_bytes(f, obj).n));
+  case WK_VEC: {
+    const WVecDesc *d = f->vec;
+    if (!d) return str_lit("[]");
+    char *vs = (char *)obj + f->off;
+    char **at = (char **)(vs + d->off_at);
+    i32 n = *(i32 *)(vs + d->off_n);
+    Buf b;
+    buf_init(&b, wc_arena_get(), 64);
+    buf_puts(&b, "[");
+    for (i32 i = 0; i < n; i++) {
+      if (i) buf_puts(&b, ",");
+      char *e = *at + (size_t)i * d->elem_size;
+      if (d->elem_kind == WK_STR) {
+        str s;
+        memcpy(&s, e, sizeof s);
+        buf_printf(&b, "\"%.*s\"", (int)s.n, s.p ? s.p : "");
+      } else if (d->elem_kind == WK_BOOL) {
+        bool v;
+        memcpy(&v, e, sizeof v);
+        buf_puts(&b, v ? "true" : "false");
+      } else if (WC_KIND_IS_INT(d->elem_kind)) {
+        i64 v = 0;
+        memcpy(&v, e, sizeof v < d->elem_size ? sizeof v : d->elem_size);
+        buf_printf(&b, "%lld", (long long)v);
+      } else {
+        buf_puts(&b, "?");
+      }
+    }
+    buf_puts(&b, "]");
+    return wc_as_str_ptr(buf_cstr(&b));
+  }
+  default:
+    return str_lit("?");
+  }
+}
+
+static bool probe_vec_ok(const WField *f, const void *w, const void *r) {
+  const WVecDesc *d = f->vec;
+  char *aw = (char *)w + f->off, *ar = (char *)r + f->off;
+  i32 nw = *(i32 *)(aw + d->off_n), nr = *(i32 *)(ar + d->off_n);
+  if (nw != nr) return false;
+  char **pw = (char **)(aw + d->off_at), **pr = (char **)(ar + d->off_at);
+  for (i32 i = 0; i < nw; i++) {
+    char *ew = *pw + (size_t)i * d->elem_size, *er = *pr + (size_t)i * d->elem_size;
+    if (d->elem_kind == WK_STR) {
+      str sw, sr;
+      memcpy(&sw, ew, sizeof sw);
+      memcpy(&sr, er, sizeof sr);
+      if (sw.n != sr.n || (sw.n && memcmp(sw.p, sr.p, sw.n))) return false;
+    } else if (d->elem_kind == WK_TEXT) {
+      const char *tw, *tr;
+      memcpy(&tw, ew, sizeof tw);
+      memcpy(&tr, er, sizeof tr);
+      if (!tw || !tr) {
+        if (tw != tr) return false;
+      } else if (strcmp(tw, tr)) return false;
+    } else if (memcmp(ew, er, d->elem_size)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// One field, written against read-back. `*skipped` says the field is not a persisted
+// column (a nested model, a wire-only Vec); on a difference `*field`, `*wrote` and
+// `*read` name it. The pk is compared against the key the insert returned: that is the
+// row the probe fetched, and for an explicit key the returned key is the written one.
+static bool probe_field_ok(const WField *f, const void *w, const void *r, i64 id, bool *skipped,
+                           const char **field, str *wrote, str *read) {
+  *skipped = false;
+  *field = f->name;
+  if (f->kind == WK_MODEL) {
+    *skipped = true;
+    return true;
+  }
+  if (f->kind == WK_VEC) {
+    if (!f->q.json_array || !f->vec) {
+      *skipped = true; // wire-only: binds NULL by design
+      return true;
+    }
+    if (!probe_vec_ok(f, w, r)) {
+      *wrote = probe_val(f, w);
+      *read = probe_val(f, r);
+      return false;
+    }
+    return true;
+  }
+  if (f->q.pk && WC_KIND_IS_INT(f->kind)) {
+    i64 got = wfield_get_i64(f, r);
+    if (got != id) {
+      *wrote = wc_as_str_ptr(fmt("%lld", (long long)id));
+      *read = wc_as_str_ptr(fmt("%lld", (long long)got));
+      return false;
+    }
+    // `.no_auto = true`: the app assigned this key, so the row must come back under the
+    // key the app chose — a row under a database-assigned rowid is the corruption
+    // `.no_auto` exists to prevent.
+    if (f->q.no_auto && id != PROBE_KEY) {
+      *wrote = wc_as_str_ptr(fmt("%lld", (long long)PROBE_KEY));
+      *read = wc_as_str_ptr(fmt("%lld", (long long)id));
+      return false;
+    }
+    return true;
+  }
+  if (WC_KIND_IS_INT(f->kind)) {
+    i64 a = wfield_get_i64(f, w), b = wfield_get_i64(f, r);
+    if (a != b) {
+      *wrote = wc_as_str_ptr(fmt("%lld", (long long)a));
+      *read = wc_as_str_ptr(fmt("%lld", (long long)b));
+      return false;
+    }
+    return true;
+  }
+  if (f->kind == WK_F32 || f->kind == WK_F64) {
+    f64 a = wfield_get_f64(f, w), b = wfield_get_f64(f, r);
+    if (a != b) {
+      *wrote = wc_as_str_ptr(fmt("%g", a));
+      *read = wc_as_str_ptr(fmt("%g", b));
+      return false;
+    }
+    return true;
+  }
+  if (f->kind == WK_BOOL) {
+    bool a = wfield_get_bool(f, w), b = wfield_get_bool(f, r);
+    if (a != b) {
+      *wrote = wc_as_str_ptr(fmt("%s", a ? "true" : "false"));
+      *read = wc_as_str_ptr(fmt("%s", b ? "true" : "false"));
+      return false;
+    }
+    return true;
+  }
+  if (WC_KIND_IS_TEXT(f->kind)) {
+    str a = wfield_get_str(f, w), b = wfield_get_str(f, r);
+    if (a.n != b.n || (a.n && memcmp(a.p, b.p, a.n))) {
+      *wrote = probe_val(f, w);
+      *read = probe_val(f, r);
+      return false;
+    }
+    return true;
+  }
+  if (f->kind == WK_ENUM) {
+    i64 a = wfield_get_i64(f, w), b = wfield_get_i64(f, r);
+    if (a != b) {
+      *wrote = probe_val(f, w);
+      *read = probe_val(f, r);
+      return false;
+    }
+    return true;
+  }
+  if (f->kind == WK_BYTES) {
+    Bytes a = wfield_get_bytes(f, w), b = wfield_get_bytes(f, r);
+    if (a.n != b.n || (a.n && memcmp(a.p, b.p, a.n))) {
+      *wrote = probe_val(f, w);
+      *read = probe_val(f, r);
+      return false;
+    }
+    return true;
+  }
+  return true;
+}
+
+bool webc_schema_probe(void) {
+  i32 n = 0;
+  for (i32 i = 0; i < model_registry_count(); i++)
+    if (!model_registry_at(i)->internal) n++;
+  if (n == 0) {
+    printf("  probe          no models declared\n");
+    return true;
+  }
+  // The scratch database: fresh per check, and never the app's dev database — the probe
+  // rolls back, but a gate that writes to the developer's data is a gate that gets turned off.
+  mkdir("data", 0777);
+  unlink("data/probe.db");
+  unlink("data/probe.db-wal");
+  unlink("data/probe.db-shm");
+  WDB *db = db_open("sqlite:data/probe.db");
+  if (!db) {
+    printf("  probe          cannot open the scratch database (data/probe.db)\n");
+    return false;
+  }
+  // Foreign keys are on by default, and the probe's tables stand alone: a `.references`
+  // column points at a table the scratch database does not carry. The probe tests that
+  // writes persist, not that the schema enforces referential integrity.
+  WRes fk = db_exec_sql(db, "pragma foreign_keys=off");
+  wres_free(&fk);
+  Arena *a = arena_new_labeled(256 * 1024, "probe");
+  Arena *prev = wc_arena_swap(a);
+  bool schema_ok = true;
+  for (i32 i = 0; i < model_registry_count(); i++) {
+    const WModel *m = model_registry_at(i);
+    if (m->internal) continue;
+    str sql = model_sql_create_table(a, m, m->table ? m->table : wc_snake_plural(m->name));
+    WRes r = db_exec_sql(db, str_cstr(a, sql));
+    if (!r.ok) {
+      printf("  probe          %s: cannot create its table: %.*s\n", m->name, WERR_FMT(r.e));
+      wres_free(&r);
+      schema_ok = false;
+      continue;
+    }
+    wres_free(&r);
+  }
+  i32 nok = 0, nfail = 0, nskip = 0;
+  if (schema_ok && db_begin(db)) {
+    for (i32 i = 0; i < model_registry_count(); i++) {
+      const WModel *m = model_registry_at(i);
+      if (m->internal) continue;
+      const WField *pk = nullptr;
+      for (i32 k = 0; k < m->n; k++)
+        if (m->fields[k].q.pk) pk = &m->fields[k];
+      if (!pk || !WC_KIND_IS_INT(pk->kind)) {
+        printf("  probe          %-16s skipped: no integer primary key to fetch by\n", m->name);
+        probe_emit(m->name, "skip", 0, nullptr, (str){0}, (str){0});
+        nskip++;
+        continue;
+      }
+      void *obj = arena_zalloc(a, m->size);
+      probe_fill(a, m, obj);
+      // The macro's own path: db_insert_ writes the new key back into the struct's pk
+      // field, and the key the probe fetches by is the one the struct carries after the
+      // insert. If the write-back ever regresses, the struct keeps the synthetic key and
+      // the fetch below finds nothing — which is exactly the bug this gate exists for.
+      if (!db_insert_(db, m, obj)) {
+        str err = db_error(db);
+        printf("  probe          %-16s FAILED to insert: %.*s\n", m->name, (int)err.n, err.p);
+        probe_emit(m->name, "fail", 0, "insert", str_lit("the instance"),
+                   (str){err.p, err.n});
+        nfail++;
+        continue;
+      }
+      i64 id = wfield_get_i64(pk, obj);
+      if (id == 0) {
+        printf("  probe          %-16s FAILED: the insert wrote no key back\n", m->name);
+        probe_emit(m->name, "fail", 0, "insert", str_lit("the instance"), str_lit("no key"));
+        nfail++;
+        continue;
+      }
+      // Read back through the same hydration db_fetch uses: the row under the key the
+      // insert returned, into a second struct, field by field.
+      Buf w;
+      buf_init(&w, a, 64);
+      buf_printf(&w, "%s = :pk", model_column_name(pk));
+      WQuery *qy = q_a(a, "");
+      q_i64(qy, "pk", id);
+      WRes r = db_select_where(db, m, buf_cstr(&w), qy);
+      if (!r.ok || r.nrows == 0) {
+        printf("  probe          %-16s FAILED: no row under the key %lld the insert returned\n",
+               m->name, (long long)id);
+        probe_emit(m->name, "fail", 0, "id", wc_as_str_ptr(fmt("%lld", (long long)id)),
+                   str_lit("nothing"));
+        wres_free(&r);
+        nfail++;
+        continue;
+      }
+      void *back = arena_zalloc(a, m->size);
+      model_from_row_dup(m, &r.rows[0], back, a);
+      wres_free(&r);
+      const char *bad = nullptr;
+      str wrote = {0}, read = {0};
+      i32 nfields = 0;
+      // `bad` is the failure flag; the field name is a separate local, because
+      // probe_field_ok names the field it is looking at on every call, whether or not
+      // that call failed.
+      for (i32 k = 0; k < m->n; k++) {
+        bool skipped;
+        const char *fld = nullptr;
+        if (!probe_field_ok(&m->fields[k], obj, back, id, &skipped, &fld, &wrote, &read)) {
+          bad = fld;
+          break;
+        }
+        if (!skipped) nfields++;
+      }
+      if (bad) {
+        printf("  probe          %-16s FAILED .%s: wrote %.*s, read %.*s\n", m->name, bad,
+               (int)wrote.n, wrote.p ? wrote.p : "", (int)read.n, read.p ? read.p : "");
+        probe_emit(m->name, "fail", nfields, bad, wrote, read);
+        nfail++;
+      } else {
+        printf("  probe          %-16s ok (%d field%s round-tripped)\n", m->name, nfields,
+               nfields == 1 ? "" : "s");
+        probe_emit(m->name, "ok", nfields, nullptr, (str){0}, (str){0});
+        nok++;
+      }
+    }
+  }
+  db_rollback(db);
+  db_close(db);
+  wc_arena_swap(prev);
+  arena_destroy(a);
+  printf("  probe          %d model%s round-tripped, %d skipped, %d failed\n", nok,
+         nok == 1 ? "" : "s", nskip, nfail);
+  return nfail == 0;
+}
+
 // `WEBC_MODEL_DUMP=Post`: one model as JSON, for `webc scaffold`. The descriptor is the only
 // place the truth lives, and it lives in the app's process — so the command that generates
 // code from a model runs the app, the same way the schema check does.
-bool webc_model_dump(const char *name, FILE *out) {
-  const WModel *m = nullptr;
+bool webc_model_dump(const char *name, FILE *out) {  const WModel *m = nullptr;
   for (i32 i = 0; i < model_registry_count(); i++)
     if (strcmp(model_registry_at(i)->name, name) == 0) m = model_registry_at(i);
   if (!m) {
@@ -346,6 +807,7 @@ i32 seed_all(const char *dir, bool reset) {
 // that has the models.
 //
 //   WEBC_SCHEMA_CHECK=1  compare models with tables, exit 0/1
+//   WEBC_SCHEMA_PROBE=1  with WEBC_SCHEMA_CHECK: the round-trip probe, per model
 //   WEBC_SCHEMA_DIFF=1   the same comparison as additive SQL (`webc migrate diff`)
 //   WEBC_MODEL_DUMP=T    one model as JSON (`webc scaffold`)
 //   WEBC_SEED=1          seed from WEBC_CONTENT (default: content), exit 0
@@ -364,6 +826,10 @@ int webc_boot_diagnostics(void) {
   }
   if (schema) {
     bool ok = webc_schema_report(db_default(), stdout);
+    // The probe is the semantic half of the schema stage: the report compares fields to
+    // columns, the probe writes one instance per model and reads it back. Both answer,
+    // and the stage fails if either does.
+    if (getenv("WEBC_SCHEMA_PROBE")) ok = webc_schema_probe() && ok;
     return ok ? 0 : 1;
   }
   if (getenv("WEBC_SCHEMA_DIFF")) {

@@ -1002,7 +1002,9 @@ char *wc_snake_plural(const char *name) {
     }
   }
   out[o] = 0;
-  // pluralise
+  // pluralise. A word already ending in s/x/z/ch/sh is taken to be plural already:
+  // "SafetySettings" is "safety_settings", never "safety_settingses". The escape hatch
+  // for a singular that genuinely ends in one of those is WEBC_MODEL_TABLE(T, "…").
   if (o >= 2 && out[o - 1] == 'y' && !strchr("aeiou", out[o - 2])) {
     out[o - 1] = 'i';
     out[o++] = 'e';
@@ -1010,8 +1012,7 @@ char *wc_snake_plural(const char *name) {
   } else if (o >= 2 && (out[o - 1] == 's' || out[o - 1] == 'x' || out[o - 1] == 'z' ||
                         (o >= 2 && out[o - 2] == 'c' && out[o - 1] == 'h') ||
                         (o >= 2 && out[o - 2] == 's' && out[o - 1] == 'h'))) {
-    out[o++] = 'e';
-    out[o++] = 's';
+    // already plural: leave it alone
   } else {
     out[o++] = 's';
   }

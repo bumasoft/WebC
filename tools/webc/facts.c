@@ -453,11 +453,19 @@ static void extract(WFacts *F, i32 fi, const WSrc *s, const WScan *sc) {
         }
       }
       if (t || status) {
+        // call_add records nothing when the name is not an identifier (a `json(200, "ok")`
+        // has a status but no shape), so the status/list below may have nowhere to land:
+        // writing F->call[F->ncall - 1] after a skipped push reads the slot before the
+        // array — or the array itself, when this is the project's first call. One answer:
+        // the fact is recorded only when there is a fact to record.
+        i32 nbefore = F->ncall;
         call_add(F, fi, mn, t ? s->text + t->off : "", t ? t->len : 0, 1,
                  t ? t->off : r->arg[1].begin, t ? t->len : 0, r->head, r->head + r->head_len,
                  t ? t->line : r->pp_line, 0);
-        F->call[F->ncall - 1].status = status;
-        F->call[F->ncall - 1].list = list;
+        if (F->ncall > nbefore) {
+          F->call[F->ncall - 1].status = status;
+          F->call[F->ncall - 1].list = list;
+        }
       }
       continue;
     }

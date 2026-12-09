@@ -46,8 +46,13 @@ static const WQualRow QUALS[] = {
     {"unique", "the column is UNIQUE; a violation is a 409", false},
     {"default_false", "a bool that a form leaves out means false", false},
     {"no_json", "never serialised: secrets stay in", false},
+    {"no_form", "never drawn by a form: a field the server sets (created_at, owner_id) — "
+                "still validated, still in JSON and SQL", false},
     {"json_array", "Vec fields: an array of scalars on the wire", false},
     {"sensitive", "redacted by the logger", false},
+    {"no_auto", "an integer pk the app assigns: a relation-as-pk (one-to-one keyed by its "
+                "FK). Without it the database assigns the key and the column is left out "
+                "of the INSERT", false},
     {"max", "string length ceiling (numbers use .lte)", true},
     {"min", "string length floor (numbers use .gte)", true},
     {"gte", "numeric lower bound", false},
@@ -56,6 +61,9 @@ static const WQualRow QUALS[] = {
     {"sql", "the column name, when it is not the field name", false},
     {"def", "a SQL default expression literal", false},
     {"doc", "documentation, surfaced by webc doctor", false},
+    {"null", "an integer column that may be NULL: 0 is the value this side reads and "
+             "writes for it", false},
+    {"references", "a foreign key, emitted verbatim in the DDL: \"users(id)\"", false},
 };
 
 // Elements a page is built from. `el()` takes any name (the renderer writes it
