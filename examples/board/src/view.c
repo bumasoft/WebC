@@ -94,7 +94,7 @@ view(Board, BoardCtx *c) {
               class_("icon-btn lane-add");
               named("lane_add");
               attr_i("data-lane", lane);
-              aria_label(fmt("Add a card to %s", lane_name(lane)));
+              aria_label(fmt_s("Add a card to %s", lane_name(lane)).p);
               icon(WC_ICON_PLUS, 0);
             }
           }
@@ -141,7 +141,7 @@ view(Board, BoardCtx *c) {
                   class_("card-del");
                   named("card_del");
                   attr_i("data-id", card->id);
-                  aria_label(fmt("Delete “%s”", card->title));
+                  aria_label(fmt_s("Delete “%s”", card->title).p);
                   icon(WC_ICON_TRASH, 0);
                 }
               }
@@ -226,7 +226,7 @@ view(Board, BoardCtx *c) {
       el("input") {
         type_("hidden");
         name("lane");
-        value_(fmt("%d", (i32)get(new_lane)));
+        value_(fmt_s("%d", (i32)get(new_lane)));
       }
       el("div") {
         class_("dialog-actions");

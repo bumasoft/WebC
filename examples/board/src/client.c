@@ -82,7 +82,7 @@ static i32 insert_index(i32 lane, i32 raw, bool after, i32 over) {
 static void drag_clear(void) {
   set(carrying, false);
   set(drag_id, (i64)-1);
-  set(drag_title, fmt(""));
+  set(drag_title, fmt_s("").p);
   set(drag_lane, -1);
   set(drag_from, -1);
   set(drop_lane, -1);
@@ -117,7 +117,7 @@ static void clear_toast(WJs r) {
 // and a frame from the room brings any other tab. One decoder, two sources, no guessing.
 static void board_reply(WJs r) {
   if (!r.ok) {
-    set(toast_msg, persist(fmt("%s", text_of(r.error.p ? r.error : str_lit("could not save")))));
+    set(toast_msg, persist(fmt_s("%s", text_of(r.error.p ? r.error : str_lit("could not save"))).p));
     webc_later(2600, clear_toast);
     return;
   }
@@ -133,8 +133,8 @@ action(card_del) {
   // `persist`: this sentence is read two seconds after the action that wrote it, so it cannot
   // live in the action's arena. One short copy per move is the price of a toast with a name in it.
   set(toast_msg,
-      c && c->title ? persist(fmt("“%s” deleted", c->title)) : persist(fmt("Card deleted")));
-  webc_post(str_lit("/api/delete"), WC_AS_STR(fmt("{\"id\":%lld}", (long long)id)), board_reply);
+      c && c->title ? persist(fmt_s("“%s” deleted", c->title).p) : persist(fmt_s("Card deleted").p));
+  webc_post(str_lit("/api/delete"), fmt_s("{\"id\":%lld}", (long long)id), board_reply);
   webc_later(2200, clear_toast);
   // a card deleted mid-drag must not be dropped anywhere afterwards
   if ((i64)get(drag_id) == id) drag_clear();
@@ -167,7 +167,7 @@ action(card_pick) {
   WPoint p = ev_point();
   set(drag_id, id);
   // `persist`: the rows came out of a decoded frame, and the ghost outlives that arena
-  set(drag_title, c->title ? persist(c->title) : fmt(""));
+  set(drag_title, c->title ? persist(c->title) : fmt_s("").p);
   set(drag_lane, (i32)ev_attr_i64("data-lane"));
   set(drag_from, from);
   set(drop_lane, -1);
@@ -233,13 +233,13 @@ action(card_drop) {
   // The server applies the move and broadcasts the new board; this tab is one of the
   // subscribers, so it does not have to guess what the result looks like.
   webc_post(str_lit("/api/move"),
-            WC_AS_STR(fmt("{\"from_lane\":%d,\"from\":%d,\"to_lane\":%d,\"to\":%d}", from_lane,
-                          from, to_lane, to)),
+            fmt_s("{\"from_lane\":%d,\"from\":%d,\"to_lane\":%d,\"to\":%d}", from_lane,
+                  from, to_lane, to),
             board_reply);
   // A reorder is not a change of lane: saying "Moved to Todo" for a card that never left Todo
   // is the sort of sentence that makes a person doubt the board.
-  set(toast_msg, from_lane == to_lane ? persist(fmt("Moved in %s", lane_name(to_lane)))
-                                      : persist(fmt("Moved to %s", lane_name(to_lane))));
+  set(toast_msg, from_lane == to_lane ? persist(fmt_s("Moved in %s", lane_name(to_lane)).p)
+                                      : persist(fmt_s("Moved to %s", lane_name(to_lane)).p));
   webc_later(2200, clear_toast);
 }
 
@@ -267,14 +267,14 @@ static void move_by(i32 lanes, i32 rows) {
     if (to == from) return;
   }
   webc_post(str_lit("/api/move"),
-            WC_AS_STR(fmt("{\"from_lane\":%d,\"from\":%d,\"to_lane\":%d,\"to\":%d}", lane, from,
-                          to_lane, to)),
+            fmt_s("{\"from_lane\":%d,\"from\":%d,\"to_lane\":%d,\"to\":%d}", lane, from,
+                  to_lane, to),
             board_reply);
   // `persist` on every branch: the sentence outlives the action that wrote it, and a toast that
   // points into the action's own arena is reading freed bytes by the time it is drawn.
-  set(toast_msg, persist(lanes                      ? fmt("Moved to %s", lane_name(to_lane))
-                         : rows < 0                 ? fmt("Moved up")
-                                                    : fmt("Moved down")));
+  set(toast_msg, persist(lanes                      ? fmt_s("Moved to %s", lane_name(to_lane)).p
+                         : rows < 0                 ? fmt_s("Moved up").p
+                                                    : fmt_s("Moved down").p));
   webc_later(2200, clear_toast);
 }
 

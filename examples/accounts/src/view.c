@@ -26,8 +26,8 @@ static Text sentence(Text in) {
   size_t n = strlen(in);
   char first = (in[0] >= 'a' && in[0] <= 'z') ? (char)(in[0] - ('a' - 'A')) : in[0];
   char last = in[n - 1];
-  if (last == '.' || last == '!' || last == '?') return fmt("%c%s", first, in + 1);
-  return fmt("%c%s.", first, in + 1);
+  if (last == '.' || last == '!' || last == '?') return fmt_s("%c%s", first, in + 1).p;
+  return fmt_s("%c%s.", first, in + 1).p;
 }
 
 // "2026-11-13T07:42:48Z" -> "13 November 2026". The stored value is a timestamp; the page
@@ -35,14 +35,14 @@ static Text sentence(Text in) {
 static Text long_date(Text iso) {
   if (!iso || !*iso) return "";
   str s = fmt_date_iso(iso, "%e %B %Y");
-  return s.p ? fmt("%.*s", (int)s.n, s.p) : "";
+  return s.p ? fmt_s("%.*s", (int)s.n, s.p).p : "";
 }
 
 static Text initial(Text email) {
   if (!email || !*email) return "?";
   char c = email[0];
   if (c >= 'a' && c <= 'z') c = (char)(c - ('a' - 'A'));
-  return fmt("%c", c);
+  return fmt_s("%c", c).p;
 }
 
 static void brand_lockup(const char *where) {
@@ -83,9 +83,9 @@ static void input(const Input *in, bool bad) {
       if (in->focus) attr("autofocus", "");
       required();
       if (bad) attr("aria-invalid", "true");
-      if (bad && has_hint) attr("aria-describedby", fmt("%s-hint form-error", in->name));
+      if (bad && has_hint) attr("aria-describedby", fmt_s("%s-hint form-error", in->name));
       else if (bad) attr("aria-describedby", "form-error");
-      else if (has_hint) attr("aria-describedby", fmt("%s-hint", in->name));
+      else if (has_hint) attr("aria-describedby", fmt_s("%s-hint", in->name));
     }
     if (has_hint) el("p") { class_("hint"); id_fmt("%s-hint", in->name); text("%s", in->hint); }
   }
@@ -208,7 +208,7 @@ view(Me, MeCtx *c) {
       el("section") { class_("panel"); attr("aria-label", "Account details");
         el("dl") { class_("meta");
           meta_row("Email", me->email);
-          meta_row("Account", fmt("#%lld", (long long)me->id));
+          meta_row("Account", fmt_s("#%lld", (long long)me->id).p);
           meta_row("Member since", long_date(me->created_at));
           meta_row("Session", "Signed cookie · HttpOnly · SameSite=Lax");
         }

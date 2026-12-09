@@ -27,7 +27,7 @@ static const char *session_cookie(Response *res) {
   value = semi > 0 ? str_sub(value, 0, (size_t)semi) : value;
   // the scope arena, not an arena of the test's own: this is the arena a request would
   // have used, and it is reset for the next test.
-  return fmt("Cookie: session=%.*s", (int)value.n, value.p);
+  return fmt_s("Cookie: session=%.*s", (int)value.n, value.p).p;
 }
 
 static Response signup(const char *email, const char *password) {
