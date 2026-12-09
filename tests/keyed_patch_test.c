@@ -23,19 +23,19 @@ static void kp_view(WBuild *b, void *vp) {
   KPctx *c = vp;
   el("ul") {
     for_each(r, (*c->rows)) {
-      el("li") { attr("data-id", fmt("%lld", (long long)r->id)); text("%s", r->name); }
+      el("li") { attr("data-id", fmt_s("%lld", (long long)r->id)); text("%s", r->name); }
     }
   }
   el("ul") {
     for_each(r, (*c->rows)) {
-      el("li") { class_("all"); attr("data-id", fmt("%lld", (long long)r->id)); text("%s", r->name); }
+      el("li") { class_("all"); attr("data-id", fmt_s("%lld", (long long)r->id)); text("%s", r->name); }
     }
   }
 }
 
 static void kp_fill(VecThing *v, i64 n) {
   for (i64 i = 1; i <= n; i++)
-    push(*v, ((Thing){.id = i, .name = fmt("thing %lld", (long long)i)}));
+    push(*v, ((Thing){.id = i, .name = fmt_s("thing %lld", (long long)i).p}));
 }
 
 static str render_twice(i64 first_rows, i64 appended, str *mount_out) {
@@ -51,7 +51,7 @@ static str render_twice(i64 first_rows, i64 appended, str *mount_out) {
 
   for (i64 i = 0; i < appended; i++) {
     i64 id = first_rows + i + 1;
-    push(rows, ((Thing){.id = id, .name = fmt("thing %lld", (long long)id)}));
+    push(rows, ((Thing){.id = id, .name = fmt_s("thing %lld", (long long)id).p}));
   }
   wcomp_render_ctx(&c, kp_view, &ctx); // patch batch
   // the batch buffer dies with the component: keep a copy the assertions can read

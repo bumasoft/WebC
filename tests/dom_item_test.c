@@ -22,7 +22,7 @@ static void board_view(WBuild *b) {
   el("table") {
     for (i32 i = 1; i <= 3; i++) {
       el("tr") {
-        attr("data-id", fmt("%d", i));
+        attr("data-id", fmt_s("%d", i));
         class_("row");
         el("td") {
           // the click lands on the cell, not the row: the walk up is the point

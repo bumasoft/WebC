@@ -69,7 +69,7 @@ TEST(the_formatters_are_text_and_they_nest) {
   // No cast, no buffer: they are Text in the current scope, exactly like fmt().
   Text t = fmt_money(1234567.0);
   ASSERT_STR_EQ(t, "$1,234,567");
-  ASSERT_STR_EQ(fmt("%s of %s", fmt_num(1200), fmt_num(5000)), "1,200 of 5,000");
+  ASSERT_STR_EQ(fmt_s("%s of %s", fmt_num(1200), fmt_num(5000)), "1,200 of 5,000");
 }
 
 // ---------------------------------------------------------------- sb()

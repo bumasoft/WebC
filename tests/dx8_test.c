@@ -42,6 +42,11 @@ TEST(fmt_s_is_a_str_with_no_conversion_at_the_call_site) {
   ASSERT_STR_EQ(s, "flight 12/VA111");
   ASSERT_EQ((int)s.n, 15);
   // a Text converts with WC_AS_STR, still without a copy
+  // fmt() stays here on purpose: this test is about converting a Text to a str, and
+  // fmt() is the only public name that still returns one (fmt_s returns str). The
+  // deprecation is expected, so the pragma silences it — the build stays warning-free.
+  // The next major flips fmt() to str; this test is where that change lands.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
   Text t = fmt("%d-%d", 1, 2);
   ASSERT_STR_EQ(WC_AS_STR(t), "1-2");
   // and a str converts back to a Text when a helper wants one

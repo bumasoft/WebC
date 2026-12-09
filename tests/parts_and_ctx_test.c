@@ -12,7 +12,7 @@ static Draft D;
 PART(Avatar, (name, Text), (hue, i64));
 
 void Avatar(Text name, i64 hue) {
-  el("span") { class_("avatar"); attr("data-hue", fmt("%lld", (long long)hue)); text("%s", name); }
+  el("span") { class_("avatar"); attr("data-hue", fmt_s("%lld", (long long)hue)); text("%s", name); }
 }
 
 static void view_head(WBuild *b) {
