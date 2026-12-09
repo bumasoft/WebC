@@ -76,7 +76,7 @@ static const char *HEADERS[] = {
     "app", "auth", "chart", "client", "client_test", "config", "core", "crypto", "csv", "ctx",
     "db", "dnd", "dom", "fe", "form", "gzip", "host", "http", "i18n", "icons", "jobs", "js",
     "json", "keys", "kinds", "ld", "limits", "live", "log", "mail", "map", "model", "motion",
-    "multipart", "overlay", "page", "pp", "pwa", "qcache", "react", "redis", "relations",
+    "multipart", "overlay", "page", "pp", "pwa", "qcache", "re", "react", "redis", "relations",
     "richtext", "search", "server", "shared", "table", "task", "test", "theme", "time", "tls", "ui",
     "upload", "url", "vec", "web", "webc",
 };

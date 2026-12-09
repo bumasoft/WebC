@@ -8140,6 +8140,7 @@ static const StdlibMod STDLIB[] = {
     {"richtext", "data", "HTML a user wrote, rendered through a policy: parsed, allowed, escaped", true},
     {"ld", "data", "structured data: the article, the site, the trail, the FAQ — one expression", true},
     {"search", "data", "a search box that ANDs its words, escapes a typed %, and ranks the title", false},
+    {"re", "data", "the backtracking matcher, and the four features it refuses by name", false},
     {"i18n", "data", "one app, two languages: catalogs, plurals, direction", true},
     {"upload", "data", "a file arrives and is checked: magic bytes, a name this side makes up", false},
     {"time", "data", "dates, ages and two-unit durations, UTC only and proud of it", true},
