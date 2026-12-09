@@ -24,6 +24,11 @@ bool auth_verify_password(str stored, str password);
 // A session cookie is "<uid>.<expiry>.<mac>" — signed, never encrypted, so the
 // server can trust it without a session table.
 void auth_set_session(Response *res, str secret, i64 uid);
+// The same cookie with a per-login lifetime ("remember me" = 30 days). A non-positive
+// ttl_s falls back to the effective default. There is no sliding expiry: a session that
+// renews itself needs a response on every authenticated request, which is the auth
+// middleware's job, not the cookie's.
+void auth_set_session_ttl(Response *res, str secret, i64 uid, i64 ttl_s);
 void auth_clear_session(Response *res);
 bool auth_get_session(Request *req, str secret, i64 *uid_out);
 i64  auth_require_session(Request *req, str secret);   // 0 when absent/invalid
@@ -35,6 +40,11 @@ str  auth_secret(void);
 void auth_secret_set(str secret);
 
 #define WEBC_SESSION_COOKIE "session"
-#define WEBC_SESSION_TTL_S  604800   // one week
+// The default session lifetime, one week. The effective TTL is read from
+// WEBC_SESSION_TTL (seconds) the first time a session is set — the same shape as the
+// other WEBC_* configuration values — and auth_session_ttl() is the answer.
+#define WEBC_SESSION_TTL_S  604800
+
+i64  auth_session_ttl(void);
 
 #endif // WEBC_AUTH_H

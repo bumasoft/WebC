@@ -66,9 +66,34 @@ bool auth_verify_password(str stored, str password) {
 
 // ---------------------------------------------------------------- sessions
 
+// The effective session lifetime: WEBC_SESSION_TTL (seconds) when it is set and
+// positive, WEBC_SESSION_TTL_S otherwise. Read once, like the secret: an app that
+// changes its environment mid-process has not changed its configuration.
+i64 auth_session_ttl(void) {
+  static i64 ttl;
+  static WMutex mu = WEBC_MUTEX_INIT;
+  wmutex_lock(&mu);
+  if (!ttl) {
+    ttl = WEBC_SESSION_TTL_S;
+    const char *env = getenv("WEBC_SESSION_TTL");
+    if (env && *env) {
+      i64 v = 0;
+      if (str_to_i64(str_lit(env), &v) && v > 0) ttl = v;
+    }
+  }
+  i64 t = ttl;
+  wmutex_unlock(&mu);
+  return t;
+}
+
 void auth_set_session(Response *res, str secret, i64 uid) {
+  auth_set_session_ttl(res, secret, uid, auth_session_ttl());
+}
+
+void auth_set_session_ttl(Response *res, str secret, i64 uid, i64 ttl_s) {
+  if (ttl_s <= 0) ttl_s = auth_session_ttl();
   Arena *a = res->arena;
-  u64 exp = wc_wall_ms() / 1000 + WEBC_SESSION_TTL_S;
+  u64 exp = wc_wall_ms() / 1000 + (u64)ttl_s;
   str payload = str_fmt(a, "%lld.%llu", (long long)uid, (unsigned long long)exp);
   str signed_value = crypto_sign(a, secret, payload);
   res_cookie(res, WEBC_SESSION_COOKIE, str_cstr(a, signed_value), "HttpOnly; SameSite=Lax");
