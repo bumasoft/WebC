@@ -1,5 +1,5 @@
-# webc api — 1918 names, 1074 macros, 844 prototypes, 59 headers
-# of those, 271 are standard-library names (opt-in) and 1647 are core
+# webc api — 1919 names, 1074 macros, 845 prototypes, 59 headers
+# of those, 271 are standard-library names (opt-in) and 1648 are core
 # written by `webc api --write`, checked by `webc api` (P10's surface ratchet).
 # A name that leaves this file was deleted on purpose. A name that appears was
 # added — and adding one is the change the budget exists to make you think about.
@@ -22,6 +22,12 @@
 # 1916: `str_split`, `str_join` — index-based split and join (SPEC §2, dx 2.3): the
 # pair every app hand-rolls, and the hand-rolled form underflows on a trailing
 # separator.
+# 1844: `webc_schema_probe` — the schema stage's semantic half, beside `webc_schema_report`:
+# one instance per model, written through the real insert path into a scratch database and
+# read back by the key the insert returned. `webc check` reaches it through the boot
+# diagnostics; the name is declared so the probe's own test (tests/schema_probe_test.c,
+# tests/schema_probe_fail_test.c) can run it directly — a gate's regression tests have to
+# be able to run the gate.
 # 1843: `db_insert_` — the function `db_insert` expands to. It writes the new key back into
 # 1842: `wc_live_never_opened` — the live module's runtime backstop: the wasm glue
 # (src/wasm_glue.c) queries it so a live channel that was never opened still resolves
@@ -1838,6 +1844,7 @@ webc_routes_dump
 webc_running
 webc_schema_diff
 webc_schema_plan
+webc_schema_probe
 webc_schema_report
 webc_seed
 webc_serve

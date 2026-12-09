@@ -988,9 +988,14 @@ static void native_flags(Config *c, bool release, char *out, size_t cap, char *k
                          const char *inc, char *link_flags, size_t link_cap) {
   static Stamp lib; // the framework library's stamp, read once per process
   if (!lib.mtime) lib = stamp_of_fw_lib();
+  // -Wmissing-field-initializers is the compiler layer of the str-initialiser trap: a
+  // designated initialiser that leaves a field out says so, at the site. The framework's
+  // headers go through -isystem, so their partial initialisers (WC_QUAL and friends) stay
+  // quiet — the warning is for first-party code, and only first-party code. Measured
+  // across examples/: one warning in nine apps, and it is a real partial initialiser.
   snprintf(out, cap,
            "-std=c23 -g %s -Werror=return-type -Wno-unused-parameter "
-           "-Wno-missing-field-initializers -I %s -I %s -D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1",
+           "-Wmissing-field-initializers -isystem %s -I %s -D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1",
            release ? "-O2" : "-O0", inc, c->src);
   if (c->cflags[0]) {
     size_t l = strlen(out);
@@ -2196,8 +2201,42 @@ static int cmd_new_tpl(const char *dir, Template tpl) {
   mkdirs(tdir);
 
   snprintf(p, sizeof p, "%s/public/style.css", root);
+  // A real minimal stylesheet, not a one-liner: a scaffold whose CSS is a stub ships an
+  // app that renders unstyled, and every gate passes with it (spec 2.7). `webc check`
+  // warns while a served stylesheet is below the threshold or still the old stub.
   write_file(
-      p, "body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 40rem; }\n");
+      p,
+      "/* A minimal starting point: reset, type scale, layout, focus. Replace it with the\n"
+      "   app's own — `webc check` warns while this stays a stub. */\n"
+      "*, *::before, *::after { box-sizing: border-box; }\n"
+      "* { margin: 0; }\n"
+      "html { -webkit-text-size-adjust: 100%; }\n"
+      "body {\n"
+      "  font: 16px/1.5 system-ui, sans-serif;\n"
+      "  color: #1a1a1a;\n"
+      "  background: #fff;\n"
+      "  margin: 0 auto;\n"
+      "  max-width: 48rem;\n"
+      "  padding: 2rem 1rem;\n"
+      "}\n"
+      "h1, h2, h3 { line-height: 1.2; margin: 1.5rem 0 0.5rem; font-weight: 600; }\n"
+      "h1 { font-size: 2rem; }\n"
+      "h2 { font-size: 1.5rem; }\n"
+      "h3 { font-size: 1.17rem; }\n"
+      "p { margin: 0 0 1rem; }\n"
+      "a { color: #06c; }\n"
+      "a:hover { text-decoration: underline; }\n"
+      "button, input, select, textarea { font: inherit; color: inherit; }\n"
+      "button {\n"
+      "  cursor: pointer;\n"
+      "  padding: 0.4rem 0.9rem;\n"
+      "  border: 1px solid #999;\n"
+      "  border-radius: 6px;\n"
+      "  background: #f5f5f5;\n"
+      "}\n"
+      "button:hover { background: #eaeaea; }\n"
+      ":focus-visible { outline: 2px solid #06c; outline-offset: 2px; }\n"
+      "[hidden] { display: none !important; }\n");
 
   // `.webc/` is this app's build output; `compile_commands.json` is the language
   // server's, for clangd to read so it agrees with `webc build` instead of guessing
@@ -2638,7 +2677,8 @@ static int cmd_test(TestArgs ta) {
                              "scaffold_check_test.js", "deploy_pack_test.js", "openapi_test.js",
                              "client_test.js", "learn_test.js", "fromdb_test.js", "scaffold_live_test.js",
                              "build_error_test.js", "lint_half_test.js", "openapi_gen_test.js",
-                             "log_spelling_test.js", nullptr};
+                             "log_spelling_test.js", "lint_json_test.js", "lint_str_init_test.js",
+                             nullptr};
   for (const char **js = js_suites; *js; js++) {
     char path[128];
     snprintf(path, sizeof path, "tests/%s", *js);
@@ -4675,10 +4715,36 @@ static int cmd_macros(void) {
 
 static int run_boot_hook_capture(const char *env_name, const char *value, Buf *out);
 
+static void migrate_usage(void) {
+  printf("webc migrate — the migrations directory, applied at boot\n\n"
+         "  webc migrate                apply the migrations that have not run\n"
+         "  webc migrate status         which migrations have run, and which are pending\n"
+         "  webc migrate new <name>     an empty migration file, numbered\n"
+         "  webc migrate dry            what `webc migrate` would do, without doing it\n"
+         "  webc migrate diff           the SQL the models need that the tables do not have\n"
+         "  webc migrate diff --write     …filed into migrations/ as the next file\n\n"
+         "  `webc migrate diff` is the one that answers \"the schema check says a table is\n"
+         "  missing\": it prints the CREATE TABLE / ALTER TABLE statements, and --write\n"
+         "  files them. A table you would rather call something else is named with\n"
+         "  WEBC_MODEL_TABLE(Model, \"name\").\n");
+}
+
 static int cmd_migrate(int argc, char **argv) {
   Config c;
   config_load(&c, ".");
   const char *sub = argc > 0 ? argv[0] : "up";
+  if (!strcmp(sub, "--help") || !strcmp(sub, "-h") || !strcmp(sub, "help")) {
+    migrate_usage();
+    return 0;
+  }
+  if (strcmp(sub, "new") && strcmp(sub, "diff") && strcmp(sub, "status") && strcmp(sub, "dry") &&
+      strcmp(sub, "up")) {
+    // an unknown subcommand used to fall through to `migrations_apply` — the most
+    // surprising thing a typo can do to a database
+    fprintf(stderr, "webc migrate: unknown subcommand \"%s\"\n\n", sub);
+    migrate_usage();
+    return 1;
+  }
   if (strcmp(sub, "new") == 0) {
     if (argc < 2) die("usage: webc migrate new <name>");
     DIR *d = opendir(c.migrations);
@@ -6218,6 +6284,14 @@ static void styles_check(const Config *c, const Wiring *w, Findings *fs) {
       Arena *a = arena_new(128 * 1024);
       str text = read_file(a, p);
       if (text.p) {
+        // the stub warning (spec 2.7): a stylesheet below the threshold, or the scaffold's
+        // old one-liner, means the app renders unstyled — and every gate passes with it.
+        // A note, not a failure: a small stylesheet can be a deliberate choice.
+        if (text.n < 512 ||
+            (text.n > 33 && !memcmp(text.p, "body { font: 16px/1.5 system-ui", 33)))
+          finding(fs, false, e->d_name, 0,
+                  "style.css is a stub; the app will render unstyled",
+                  "write a real stylesheet: reset, type scale, layout, focus states");
         // selector position only: a declaration block's { … } is not names — but an
         // at-rule's { (@media …) holds *selectors*, so a block stack, not a flag: one
         // flag swallows every selector inside a media query, which is most of a real
@@ -6894,6 +6968,121 @@ static void ck_add(CkStep *steps, i32 *n, const char *name, bool ok, bool skippe
   st->output = output;
 }
 
+// ---- the schema stage's round-trip probe (spec 0.4)
+//
+// The probe runs inside the app: only the app's process has the models, the insert path
+// and the hydration. `webc check` re-executes the built binary with WEBC_SCHEMA_CHECK and
+// WEBC_SCHEMA_PROBE set; the app prints one human line and one WEBC_PROBE JSON line per
+// model. This side parses the machine lines into the `probe` section of `--json` and
+// takes them out of the captured output: they are data for the tool, not prose for the
+// terminal.
+#define CK_PROBE_MAX 64
+typedef struct ProbeRow {
+  char model[64];
+  char status[8]; // ok | fail | skip
+  i32 fields;
+  char field[64];
+  char wrote[160];
+  char read[160];
+} ProbeRow;
+
+static int run_schema_probe(Buf *out, ProbeRow *rows, i32 *nrows) {
+  Config c;
+  config_load(&c, ".");
+  char exe[1024];
+  snprintf(exe, sizeof exe, "%s/.webc/%s", c.root, c.name);
+  // the build's own progress line is captured and dropped: in `--json` mode the document
+  // is the whole of stdout, and a stray "webc built …" in front of it breaks every parser
+  WCap bcap;
+  wcap_begin(&bcap);
+  bool built = build(&c, nullptr, false, exe);
+  char *bout = wcap_end(&bcap);
+  free(bout);
+  if (!built) {
+    fprintf(stderr, "webc: build failed\n");
+    return 1;
+  }
+  fflush(stdout);
+  int fds[2];
+  if (pipe(fds) != 0) return 1;
+  pid_t pid = fork();
+  if (pid == 0) {
+    close(fds[0]);
+    dup2(fds[1], 1);
+    close(fds[1]);
+    setenv("WEBC_SCHEMA_CHECK", "1", 1);
+    setenv("WEBC_SCHEMA_PROBE", "1", 1);
+    if (c.database[0]) setenv("DATABASE_URL", c.database, 1);
+    if (c.migrations[0]) setenv("WEBC_MIGRATIONS", c.migrations, 1);
+    setenv("WEBC_NO_METRICS", "1", 1);
+    execl(exe, exe, (char *)nullptr);
+    fprintf(stderr, "webc: cannot run %s\n", exe);
+    _exit(127);
+  }
+  close(fds[1]);
+  char chunk[4096];
+  for (;;) {
+    ssize_t got = read(fds[0], chunk, sizeof chunk);
+    if (got <= 0) break;
+    buf_write(out, chunk, (size_t)got);
+  }
+  close(fds[0]);
+  int st = 0;
+  waitpid(pid, &st, 0);
+  int rc = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+  // parse the WEBC_PROBE lines, and strip them from the captured output: the schema
+  // report's prose stays, the machine lines become the `probe` section
+  const char *p = buf_cstr(out);
+  char *kept = malloc(out->n + 1);
+  size_t kn = 0;
+  *nrows = 0;
+  Arena *a = arena_new(64 * 1024);
+  for (const char *line = p; line && *line;) {
+    const char *eol = strchr(line, '\n');
+    size_t len = eol ? (size_t)(eol - line) : strlen(line);
+    if (len > 12 && !strncmp(line, "WEBC_PROBE ", 11) && *nrows < CK_PROBE_MAX) {
+      str js = {line + 11, len - 11};
+      JParse jp = json_parse(a, js);
+      if (jp.ok && jp.v && jp.v->kind == J_OBJ) {
+        ProbeRow *r = &rows[(*nrows)++];
+        memset(r, 0, sizeof *r);
+        JVal *v;
+        v = json_get(jp.v, "model");
+        if (v && v->kind == J_STR)
+          snprintf(r->model, sizeof r->model, "%.*s", (int)v->s.n, v->s.p);
+        v = json_get(jp.v, "status");
+        if (v && v->kind == J_STR)
+          snprintf(r->status, sizeof r->status, "%.*s", (int)v->s.n, v->s.p);
+        v = json_get(jp.v, "fields");
+        if (v && v->kind == J_NUM) r->fields = (i32)v->inum;
+        v = json_get(jp.v, "field");
+        if (v && v->kind == J_STR)
+          snprintf(r->field, sizeof r->field, "%.*s", (int)v->s.n, v->s.p);
+        v = json_get(jp.v, "wrote");
+        if (v && v->kind == J_STR)
+          snprintf(r->wrote, sizeof r->wrote, "%.*s", (int)v->s.n, v->s.p);
+        v = json_get(jp.v, "read");
+        if (v && v->kind == J_STR)
+          snprintf(r->read, sizeof r->read, "%.*s", (int)v->s.n, v->s.p);
+      }
+      line = eol ? eol + 1 : nullptr;
+      continue;
+    }
+    if (len) {
+      memcpy(kept + kn, line, len);
+      kn += len;
+    }
+    kept[kn++] = '\n';
+    line = eol ? eol + 1 : nullptr;
+  }
+  kept[kn] = 0;
+  buf_reset(out);
+  buf_write(out, kept, kn);
+  free(kept);
+  arena_destroy(a);
+  return rc;
+}
+
 static int cmd_check(bool verbose, bool wiring_only, bool json) {
   Config c;
   config_load(&c, ".");
@@ -6925,6 +7114,8 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
 
   CkStep steps[10];
   i32 n = 0, problems = 0;
+  ProbeRow probes[CK_PROBE_MAX];
+  i32 nprobes = 0;
   if (!json) printf("\n%s  webc check%s\n\n", g_b, g_x);
 
   char bin[1024];
@@ -6979,9 +7170,17 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
     int b = run_boot_hook("WEBC_BOOT_ONLY", false);
     ck_add(steps, &n, "boot", b == 0, false, wcap_end(&cap));
     if (b != 0) problems++;
-    wcap_begin(&cap);
-    int sc = run_boot_hook("WEBC_SCHEMA_CHECK", false);
-    ck_add(steps, &n, "schema", sc == 0, false, wcap_end(&cap));
+    // The schema stage carries the round-trip probe: the app writes one instance per
+    // model into a scratch database and reads it back. The WEBC_PROBE lines are parsed
+    // into the `probe` section; the rest of the output is the schema report's prose.
+    Buf probe_out;
+    buf_init(&probe_out, nullptr, 8192);
+    int sc = run_schema_probe(&probe_out, probes, &nprobes);
+    size_t pn = probe_out.n;
+    char *schema_out = malloc(pn + 1);
+    memcpy(schema_out, buf_cstr(&probe_out), pn + 1);
+    buf_free(&probe_out);
+    ck_add(steps, &n, "schema", sc == 0, false, schema_out);
     if (sc != 0) problems++;
   }
 
@@ -7026,7 +7225,32 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
       jputs(&j, steps[i].output ? steps[i].output : "");
       buf_puts(&j, "}");
     }
-    buf_puts(&j, "]}\n");
+    buf_puts(&j, "]");
+    // the probe section, per model: what the round-trip wrote, what it read back, and
+    // the field that differed when it differed. A tool reads this instead of parsing
+    // prose; the shape is a contract.
+    if (nprobes) {
+      buf_puts(&j, ",\"probe\":[");
+      for (i32 i = 0; i < nprobes; i++) {
+        if (i) buf_puts(&j, ",");
+        buf_puts(&j, "{\"model\":");
+        jputs(&j, probes[i].model);
+        buf_puts(&j, ",\"status\":");
+        jputs(&j, probes[i].status);
+        if (probes[i].fields) buf_printf(&j, ",\"fields\":%d", probes[i].fields);
+        if (probes[i].field[0]) {
+          buf_puts(&j, ",\"field\":");
+          jputs(&j, probes[i].field);
+          buf_puts(&j, ",\"wrote\":");
+          jputs(&j, probes[i].wrote);
+          buf_puts(&j, ",\"read\":");
+          jputs(&j, probes[i].read);
+        }
+        buf_puts(&j, "}");
+      }
+      buf_puts(&j, "]");
+    }
+    buf_puts(&j, "}\n");
     printf("%s", buf_cstr(&j));
     buf_free(&j);
     for (i32 i = 0; i < n; i++) free(steps[i].output);
@@ -7045,7 +7269,23 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
     } else if (!strcmp(st->name, "routes")) {
       printf("%s\n", rnote);
     } else if (st->ok) {
-      printf("ok\n");
+      if (!strcmp(st->name, "schema") && nprobes) {
+        i32 pok = 0, pskip = 0;
+        for (i32 i = 0; i < nprobes; i++) {
+          if (!strcmp(probes[i].status, "ok")) pok++;
+          else if (!strcmp(probes[i].status, "skip")) pskip++;
+        }
+        printf("ok — %d model%s round-tripped", pok, pok == 1 ? "" : "s");
+        if (pskip) printf(", %d skipped (no integer primary key)", pskip);
+        printf("\n");
+      } else {
+        printf("ok\n");
+        // verbose lists what a passing step said: the consistency step's notes (the
+        // stub-CSS warning, an unwired action) are notes, not failures, so without this
+        // they are captured and dropped — and "webc check --verbose lists them" would be
+        // a promise the command does not keep.
+        if (verbose && st->output && *st->output) printf("%s", st->output);
+      }
     } else {
       printf("%sFAILED%s\n", g_r, g_x);
       if (st->output && *st->output) printf("%s", st->output);
@@ -9848,7 +10088,225 @@ static bool lint_skip_path(const char *path) {
          strstr(path, "/build/") || strstr(path, "/node_modules/");
 }
 
+// ---- the str-initialiser trap (spec 1.1, lint layer)
+//
+// `(WLine){.account_id = LEDGER_CRYPTO_IN}` compiles with `.n = 0`: a str field assigned
+// a bare identifier or a string-literal macro carries a pointer and no length, and every
+// consumer of the field then fails validation as if the value were empty. The compiler
+// layer (-Wmissing-field-initializers on app sources) is the first net; this is the one
+// that names the trap.
+//
+// The token scanner cannot know a field's type, so the rule reads the project index: a
+// field the models declare `str` is the field the rule watches. `Text` is deliberately
+// not in the set: a Text field is a `const char *`, and assigning a string literal to it
+// is correct C — the trap (`.n = 0`) exists only for the fat `str`. A plain struct
+// outside the index is out of reach of a token scanner — that is what the compiler layer
+// is for, and the two halves are one net, not two opinions.
+static WFacts *g_lint_facts;
+
+// The fields the rule watches, as (model, field) pairs: the rule may only speak for a
+// field whose type the index knows. `Text` is deliberately not in the set: a Text field
+// is a `const char *`, and assigning a string literal to it is correct C — the trap
+// (`.n = 0`) exists only for the fat `str`. A plain struct outside the index is out of
+// reach of a token scanner — that is what the compiler layer is for, and the two halves
+// are one net, not two opinions.
+typedef struct StrField {
+  char model[64];
+  char field[64];
+} StrField;
+static StrField g_str_fields[512];
+static i32 g_str_fields_n;
+static bool g_str_fields_built;
+
+static void str_fields_build(void) {
+  if (g_str_fields_built || !g_lint_facts) return;
+  g_str_fields_built = true;
+  for (i32 i = 0; i < g_lint_facts->nmod; i++)
+    for (i32 k = 0; k < g_lint_facts->mod[i].nf; k++) {
+      const char *kind = g_lint_facts->mod[i].f[k].kind;
+      if (kind && !strcmp(kind, "str") && g_str_fields_n < (i32)WC_COUNTOF(g_str_fields)) {
+        StrField *sf = &g_str_fields[g_str_fields_n++];
+        snprintf(sf->model, sizeof sf->model, "%s", g_lint_facts->mod[i].name);
+        snprintf(sf->field, sizeof sf->field, "%s", g_lint_facts->mod[i].f[k].name);
+      }
+    }
+}
+
+static bool str_fields_contains(const char *model, const char *field) {
+  for (i32 i = 0; i < g_str_fields_n; i++)
+    if (!strcmp(g_str_fields[i].model, model) && !strcmp(g_str_fields[i].field, field))
+      return true;
+  return false;
+}
+
+typedef struct StrInitAssign {
+  char field[64];
+  u32 off;    // the value token's offset, for the line number
+  i32 line;
+  int vkind;  // 1: a bare identifier (a macro), 2: a string literal
+} StrInitAssign;
+
+typedef struct StrInitFrame {
+  StrInitAssign as[32];
+  i32 n;
+  char model[64];  // the struct being initialised, when the token before `{` names one
+  bool has_n;      // a sibling `.n` in the same list: the pair is complete
+  bool statement;  // a top-level `;`: this brace is a body, not an initialiser list
+} StrInitFrame;
+
+static void lint_str_init_hit(const char *path, const StrInitAssign *as) {
+  g_lint_hits++;
+  bool first_hit = g_lint_hits == 1;
+  if (g_lint_hits_json) {
+    if (!first_hit) buf_puts(g_lint_hits_json, ",");
+    buf_puts(g_lint_hits_json, "{\"file\":");
+    jputs(g_lint_hits_json, path);
+    buf_printf(g_lint_hits_json, ",\"line\":%d,\"token\":", as->line);
+    jputs(g_lint_hits_json, as->field);
+    buf_puts(g_lint_hits_json, ",\"what\":");
+    jputs(g_lint_hits_json,
+           "a str field assigned a bare identifier or string literal — .n is 0, and every "
+           "consumer of the field fails validation as if it were empty");
+    buf_puts(g_lint_hits_json, ",\"instead\":");
+    jputs(g_lint_hits_json, "str_lit(\"...\"), or set both .p and .n in the same list");
+    buf_puts(g_lint_hits_json, "}");
+  } else {
+    printf("  %s:%d: .%s = … — a str field needs both .p and .n; a bare pointer leaves "
+           ".n = 0\n"
+           "      write instead: str_lit(\"...\"), or set both .p and .n\n",
+           path, as->line, as->field);
+  }
+  g_lint_fail = 1;
+}
+
+static void lint_str_init_eval(StrInitFrame *f, const char *path) {
+  if (f->statement || f->has_n) return; // a body, or the pair is complete
+  if (!f->model[0]) return; // not a model initialiser: the field types are unknown here
+  str_fields_build();
+  i32 shown = 0;
+  for (i32 i = 0; i < f->n && shown < 5; i++) {
+    const StrInitAssign *as = &f->as[i];
+    if (!as->vkind) continue;
+    if (!str_fields_contains(f->model, as->field)) continue;
+    lint_str_init_hit(path, as);
+    shown++;
+  }
+}
+
+static void lint_str_init(const char *path, const char *text) {
+  if (!g_lint_facts) return;
+  Arena *a = arena_new(256 * 1024);
+  WSrc *s = dsl_src(a, (str){text, strlen(text)});
+  StrInitFrame stack[32];
+  i32 depth = 0;
+  memset(stack, 0, sizeof stack);
+  for (i32 i = 0; i < s->ntok; i++) {
+    const WTok *t = &s->tok[i];
+    if (t->kind == WT_PUNCT) {
+      char c = s->text[t->off];
+      if (c == '{') {
+        if (depth < (i32)WC_COUNTOF(stack)) {
+          depth++;
+          memset(&stack[depth], 0, sizeof stack[depth]);
+          // The struct being initialised, when the tokens before `{` name one: a
+          // compound literal `(Type){` or a declaration `Type var = {`. Only a model's
+          // fields have a type the index knows; a plain struct's `.name = "x"` is
+          // correct C, and the rule must not speak for it.
+          const WTok *ty = nullptr;
+          if (i >= 3 && s->tok[i - 1].kind == WT_PUNCT && s->text[s->tok[i - 1].off] == ')' &&
+              s->tok[i - 2].kind == WT_IDENT && s->tok[i - 3].kind == WT_PUNCT &&
+              s->text[s->tok[i - 3].off] == '(')
+            ty = &s->tok[i - 2];
+          else if (i >= 3 && s->tok[i - 1].kind == WT_PUNCT && s->text[s->tok[i - 1].off] == '=' &&
+                   s->tok[i - 2].kind == WT_IDENT && s->tok[i - 3].kind == WT_IDENT)
+            ty = &s->tok[i - 3];
+          if (ty) {
+            size_t tn = ty->len < sizeof stack[depth].model - 1
+                           ? ty->len
+                           : sizeof stack[depth].model - 1;
+            memcpy(stack[depth].model, s->text + ty->off, tn);
+            stack[depth].model[tn] = 0;
+          }
+        }
+        continue;
+      }
+      if (c == '}') {
+        if (depth > 0) {
+          lint_str_init_eval(&stack[depth], path);
+          depth--;
+        }
+        continue;
+      }
+      if (c == ';' && depth > 0) {
+        stack[depth].statement = true;
+        continue;
+      }
+      // `.field = value`: a designator, the field, '=', the value. The value is the trap
+      // when it is exactly one token — a bare identifier (a macro) or a string literal —
+      // ended by a terminator. A longer expression is not the trap: `str_lit("x")` is the
+      // fix, `in.email` is a whole-str copy, `a ? b : c` is neither. The DSL scanner has
+      // already dropped comments, so prose that mentions `.n` is not a designator.
+      if (c == '.' && i + 3 < s->ntok && s->tok[i + 1].kind == WT_IDENT &&
+          s->tok[i + 2].kind == WT_PUNCT && s->text[s->tok[i + 2].off] == '=' && depth > 0) {
+        StrInitFrame *f = &stack[depth];
+        size_t fn = s->tok[i + 1].len;
+        if (fn == 1 && s->text[s->tok[i + 1].off] == 'n') f->has_n = true;
+        if (f->n < (i32)WC_COUNTOF(f->as)) {
+          StrInitAssign *as = &f->as[f->n++];
+          memset(as, 0, sizeof *as);
+          size_t cn = fn < sizeof as->field - 1 ? fn : sizeof as->field - 1;
+          memcpy(as->field, s->text + s->tok[i + 1].off, cn);
+          as->field[cn] = 0;
+          as->line = s->tok[i + 1].line + 1; // the scanner counts from 0; lint reports from 1
+          bool ends = i + 4 >= s->ntok;
+          if (!ends) {
+            const WTok *after = &s->tok[i + 4];
+            ends = after->kind == WT_PUNCT &&
+                   (s->text[after->off] == ';' || s->text[after->off] == ',' ||
+                    s->text[after->off] == '}' || s->text[after->off] == ')');
+          }
+          if (ends) {
+            const WTok *v = &s->tok[i + 3];
+            if (v->kind == WT_IDENT) {
+              as->vkind = 1;
+              as->off = v->off;
+            } else if (v->kind == WT_STR) {
+              as->vkind = 2;
+              as->off = v->off;
+            }
+          }
+        }
+        i += 2; // the designator and the '=' are consumed; the value is read above
+      }
+      continue;
+    }
+    if (t->kind != WT_IDENT) continue;
+  }
+  dsl_src_free(s);
+  arena_destroy(a);
+}
+
+// The same file can be named twice: webc.json's `server`/`shared`/`client` lists spell it
+// `<root>/<path>` ("./src/server.c"), and the src/ walk spells it "src/server.c". Every
+// rule would report the same hit twice, under two spellings — and the JSON contract would
+// carry the duplicate. One file, one pass: the first name wins, compared after the
+// leading "./" is stripped.
+static char g_linted[256][512];
+static i32 g_linted_n;
+
+static bool lint_file_seen(const char *path) {
+  char norm[512];
+  snprintf(norm, sizeof norm, "%s", path);
+  if (!strncmp(norm, "./", 2)) memmove(norm, norm + 2, strlen(norm) - 1);
+  for (i32 i = 0; i < g_linted_n; i++)
+    if (!strcmp(g_linted[i], norm)) return true;
+  if (g_linted_n < (i32)WC_COUNTOF(g_linted))
+    snprintf(g_linted[g_linted_n++], sizeof g_linted[0], "%s", norm);
+  return false;
+}
+
 static void lint_file(const char *path, u32 scope) {
+  if (lint_file_seen(path)) return;
   i64 n = 0;
   char *text = read_all(path, &n);
   if (!text) return;
@@ -9874,10 +10332,14 @@ static void lint_file(const char *path, u32 scope) {
       size_t len = strlen(rule->token);
       if (strncmp(p, rule->token, len) != 0) continue;
       // words, not substrings: `attr(` must not fire inside `xattr_c(`
+      // The comma belongs between hits, not after the seed: the buffer is opened with
+      // `{"hits":[` (n = 10), so `n > 1` put a comma in front of the first hit and the
+      // whole document failed to parse.
+      bool first_hit = g_lint_hits == 0;
       hits_per_rule[r]++;
       g_lint_hits++;
       if (g_lint_hits_json) {
-        if (g_lint_hits_json->n > 1) buf_puts(g_lint_hits_json, ",");
+        if (!first_hit) buf_puts(g_lint_hits_json, ",");
         buf_puts(g_lint_hits_json, "{\"file\":");
         jputs(g_lint_hits_json, path);
         buf_printf(g_lint_hits_json, ",\"line\":%d,\"token\":", line);
@@ -9897,6 +10359,7 @@ static void lint_file(const char *path, u32 scope) {
                                         rule->token);
     }
   }
+  if (scope & (LINT_CODE | LINT_TEST)) lint_str_init(path, text);
   free(text);
 }
 
@@ -10098,6 +10561,17 @@ static int cmd_lint(bool all, bool verbose, bool json) {
   g_stdlib_hits = 0;
   g_lint_verbose = verbose;
   g_lint_hits = 0;
+  // The str-initialiser rule reads the project index — one answer, not four. Built once
+  // per run; a tree with nothing to index simply never fires the rule.
+  static Arena *lint_facts_a;
+  if (g_lint_facts) {
+    arena_destroy(lint_facts_a);
+    g_lint_facts = nullptr;
+  }
+  lint_facts_a = arena_new(512 * 1024);
+  g_lint_facts = facts_new(lint_facts_a, ".");
+  g_str_fields_built = false;
+  memset(&g_str_fields, 0, sizeof g_str_fields);
   Buf hits;
   buf_init(&hits, nullptr, 4096);
   buf_puts(&hits, "{\"hits\":[");
