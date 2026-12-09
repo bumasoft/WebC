@@ -128,3 +128,77 @@ and prints the version it documents before deploying.
 
 The cost is one more workflow and the fact that the deployed site is a Pages artifact rather than a
 branch checkout. The benefit is that `website/` keeps its name and CI keeps its hold on it.
+
+## D9 — `fmt()` returns `str` in the next major
+
+`fmt()` returns `const char *` while the APIs around it take `str`, so the common mistake — assigning a
+`fmt()` result into a `str` field — compiles with `.n = 0` and fails at runtime instead of at the call
+site. The fix is staged rather than silent: `fmt` is now marked
+`__attribute__((deprecated("use fmt_s: it returns str")))`, so the mistake is loud where it is made,
+and in the next major `fmt()` returns `str` — the same arena lifetime, the same semantics as `fmt_s` —
+with `fmt_s` becoming the alias. Existing apps get one minor of warnings before the return type moves;
+nothing breaks without having been told.
+
+## D10 — `str` is the canonical string type for every public API
+
+The public headers disagree with themselves: `for_each` yields pointers while `push`/`str_eq` expect
+values, `live_connect` takes `const char *` while `webc_post` takes `str`. Each mismatch costs a
+compile-fix cycle, and the inventory of them is the argument for a rule rather than a patch list.
+
+The rule: **`str` is the canonical string type for every public API.** Containers yield what their
+iteration needs, but every value-taking helper has a pointer-friendly sibling — a `*_p` suffix —
+where the mismatch actually occurs. The inventoried signatures are unified behind deprecation shims
+(`__attribute__((deprecated))` wrappers keeping the old spelling) in the next minor, and the shims are
+removed in the next major. The cost is a generation of dual spellings; the benefit is that the next
+mismatch has a rule to be measured against.
+
+## D11 — `shared.h` includes `http.h`: the include weight does not demand a split
+
+The view half (`shared.h`) could not see `cookie()` and the other request accessors, because it
+did not include `http.h` — and a compile error is not a hint. There is no include cycle:
+`http.h` does not include `shared.h`. Two options were on the table, and the choice was deferred
+until build time was measured across `examples/`:
+
+1. include `<webc/http.h>` from `include/webc/shared.h` — the smallest change, at the cost of the
+   include weight every view half pays;
+2. split the request accessors — `req_cookie`, `webc_req_current`, the `cookie()` macro — into a
+   small `webc/req.h` that both headers include, keeping the view half's include list honest.
+
+**Option 1 landed.** Measured, not assumed: a view TU compiles ~5% slower with `http.h` in it
+(accounts 0.076s → 0.080s, todo 0.067s → 0.071s, median of 15 runs), and a view TU is a small
+fraction of an example build — the full-build delta is inside run-to-run noise. Option 2 would
+save a few percent but costs a new header, surgery on `http.h`, and an api.txt header bump; the
+include weight does not demand it, so the simpler include stands. `http.h` is already wasm-safe —
+`fe.c` and `dom.c`, both in the wasm source set, include it today.
+
+`shared.h`'s header comment now states what the view half can see, with the one caveat that
+matters: the accessors read the *current* request, and the browser half has none —
+`webc_req_current()` lives in `http.c`, which is not in the wasm source set — so a view that
+calls `cookie()` and also compiles for the browser guards the call with an `#ifndef` on the
+wasm target, the guard the framework's own `fe.c` puts around the same call.
+
+## D12 — `db_group_sum` is deferred, with a trigger
+
+The ORM has no `group by`, and the documented workaround — a filtered read plus a sum in C — is
+acceptable at MVP scale; the report that raised it agreed. A `db_group_sum(db, T, group_field,
+sum_field)` helper is therefore **deferred, not refused**, with the trigger written down: an app that
+needs it twice. Until then the workaround is the answer, and the worked example (spend per model,
+revenue per day) lives in the ORM guide.
+
+## D13 — `-Wmissing-field-initializers` ships for app sources; the lint rule names the trap
+
+A `const char *` assigned into a `str` field compiles with `.n = 0` and no diagnostic — the silent
+half of the friction that made every posting fail validation as `WC_POST_INVALID`. The plan was two
+layers: a lint rule that flags the shape (a designated initialiser assigning a bare identifier or
+string-literal macro to a `str` field without a sibling `.n`), and `webc build` adding
+`-Wmissing-field-initializers` for first-party app sources only, with framework headers compiled
+`-isystem` so their partial designated initialisers stay quiet. The compiler layer ships only if
+the noise across `examples/` is acceptable.
+
+**Both layers landed.** The compiler layer ships: `webc build` adds `-Wmissing-field-initializers`
+for app sources and compiles the framework headers with `-isystem`, so their partial initialisers
+(`WC_QUAL` and friends) stay quiet — the warning is for first-party code, and only first-party
+code. Measured: 0 warnings across all examples in a real build; the one warning seen anywhere came
+from compiling the stdlib's browser-only source directly, outside the build's flag set. The lint
+layer speaks only for fields whose type the index knows: a plain struct's `.name = "x"` is correct
+C, `in.email` is a whole-str copy, and `str_lit(...)` is the fix — none of them are the trap.

@@ -6,13 +6,13 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/auth.md`
-- line 244: `docs/reference.md` — 10. Auth
+- line 273: `docs/reference.md` — 10. Auth
 
 ---
 
 Accounts need three things and this framework has exactly three: a password hash, a signed cookie,
 and a way to read the cookie back. There is no session table, no user model, no library to install —
-`<webc/auth.h>` is one header with nine functions, and `examples/accounts` is a working app built on
+`<webc/auth.h>` is one header with ten functions, and `examples/accounts` is a working app built on
 it.
 
 Every snippet here is a whole file: it declares the model it uses and includes the header it needs.
@@ -26,12 +26,17 @@ Every snippet here is a whole file: it declares the model it uses and includes t
 | `auth_hash_password(a, password)` | `Arena*`, `str` → `str` | the same hash when the value is already a `str` |
 | `auth_hash_password_iters(a, password, n)` | …, `u32` → `str` | the same, with your iteration count instead of 210 000 |
 | `auth_set_session(&res, secret, uid)` | `Response*`, `str`, `i64` | sign a session cookie onto a response |
+| `auth_set_session_ttl(&res, secret, uid, ttl_s)` | `Response*`, `str`, `i64`, `i64` | the same cookie with a per-login lifetime — "remember me" |
 | `auth_clear_session(&res)` | `Response*` | expire it on logout |
 | `auth_get_session(req, secret, &uid)` | `Request*`, `str`, `i64*` → `bool` | read and verify the cookie |
 | `auth_require_session(req, secret)` | `Request*`, `str` → `i64` | the same, `0` when absent, invalid or expired |
 | `auth_secret()`, `auth_secret_set(s)` | → `str` | the signing secret, resolved once per process |
 
-Two constants: `WEBC_SESSION_COOKIE` is `"session"`, `WEBC_SESSION_TTL_S` is one week.
+Two constants and one config value: `WEBC_SESSION_COOKIE` is `"session"`, and
+`WEBC_SESSION_TTL_S` (one week) is the *default* lifetime — the effective TTL is read from
+`WEBC_SESSION_TTL` (seconds) at boot, the same way every other `WEBC_*` config value is read.
+A login that wants a different lifetime calls `auth_set_session_ttl` instead; see
+[How long a session lives](#how-long-a-session-lives).
 
 The two passwords flavours are not redundancy. A model field is a `Text` (`const char *`), and so is
 every form value, so the `Text` pair is what an app calls; the `str` pair is for code that already
@@ -164,7 +169,8 @@ Where a handler must answer itself — an API route that returns 401 JSON rather
 ## The cookie, exactly
 
 `auth_set_session` writes `<uid>.<expiry>.<hmac>` into a cookie named `session`, with
-`HttpOnly; SameSite=Lax`, valid for `WEBC_SESSION_TTL_S` (604800 seconds). Signed, never encrypted:
+`HttpOnly; SameSite=Lax`, valid for the effective TTL — `WEBC_SESSION_TTL` (seconds) when it is set,
+`WEBC_SESSION_TTL_S` (604800 seconds) by default. Signed, never encrypted:
 the browser and the user can read the id and the expiry, and cannot change either without
 invalidating the HMAC. That is why there is no session table — the server trusts the signature, and
 a revoked session is a deleted account rather than a row that has to be found.
@@ -172,6 +178,29 @@ a revoked session is a deleted account rather than a row that has to be found.
 `SameSite=Lax` is the cross-site request story for a form-driven app: a POST from another origin
 does not carry the cookie. If you need a session cookie on a cross-site POST, use a token, and a
 token is application code.
+
+## How long a session lives
+
+The default lifetime is `WEBC_SESSION_TTL_S` — one week — and the effective TTL is read from the
+`WEBC_SESSION_TTL` config value (seconds) at boot, the same pattern as every other `WEBC_*` config
+value: set it in the environment and every session the process mints obeys it. A *per-login*
+lifetime is a call, not a config: `auth_set_session_ttl(&res, auth_secret(), uid, 30 * 86400)` is
+the "remember me" cookie, and the next login gets the default again.
+
+**Sliding expiry is a pattern, not a mechanism.** The framework does not re-set the cookie for you:
+it would need a response on every authenticated request, and "active" is a decision the app owns.
+When you want it, the pattern is a few lines in the auth middleware — after the guard succeeds, read
+the expiry out of the cookie (the second dot-separated field; the cookie is signed, not encrypted,
+so it is readable) and, when the remaining life is under half the TTL, re-set the cookie on the way
+out:
+
+- remaining life ≥ half the TTL → do nothing; the cookie rides on as it is;
+- remaining life < half the TTL → `auth_set_session_ttl` with the full TTL, so an active reader is
+  never logged out mid-session and an idle one still expires.
+
+That is app code on purpose: a framework that re-set the cookie unconditionally would turn every
+session into an infinite one, and an app that wants hard expiry — a banking session, a kiosk —
+simply does not install the pattern.
 
 ## The secret
 
@@ -248,7 +277,7 @@ runs the same suite against a live Postgres, which is the only way to know a log
 
 <!-- docs/reference.md: 10. Auth -->
 
-Nine functions, one header, no session table.
+Ten functions, one header, no session table.
 
 ```c
 Text hash = auth_hash(password);                 // pbkdf2-sha256$210000$salt$hash
@@ -257,6 +286,7 @@ if (!auth_verify(stored, password)) return 401;  // constant-time, re-derives wi
 str  h2   = auth_hash_password(a, password_str); // the `str` flavour, into an arena
 str  h3   = auth_hash_password_iters(a, password_str, 600000);
 auth_set_session(&res, auth_secret(), account.id);   // signed cookie, one week
+auth_set_session_ttl(&res, auth_secret(), account.id, 30 * 86400); // …or a per-login life
 auth_clear_session(&res);                            // logout: expiring cookie
 i64  uid  = auth_require_session(req, auth_secret());  // 0 when absent, invalid, expired
 bool ok   = auth_get_session(req, auth_secret(), &uid); // the same, with the boolean
@@ -269,10 +299,20 @@ for code that already holds a pointer and a length. The stored value is self-des
 default — so a raised cost is a new hash and an old one still verifies.
 
 The cookie is `<uid>.<expiry>.<hmac>`, `HttpOnly; SameSite=Lax`, named by
-`WEBC_SESSION_COOKIE` (`"session"`), valid `WEBC_SESSION_TTL_S` (604800) seconds. Signed,
+`WEBC_SESSION_COOKIE` (`"session"`), valid for the effective TTL: `WEBC_SESSION_TTL`
+(seconds, read from config/env at boot) when it is set, `WEBC_SESSION_TTL_S` (604800)
+otherwise. `auth_set_session_ttl(&res, secret, uid, ttl_s)` signs a per-login lifetime —
+"remember me" is a call, not a config. Signed,
 not encrypted: the id and the expiry are readable and cannot be changed without breaking
 the HMAC, which is what makes a session table unnecessary. A deleted account is a lookup
 that returns nothing, so a handler that uses the id also checks the row.
+
+**What is in scope, and what an app brings itself.** The framework's crypto is SHA-256,
+HMAC and PBKDF2 (`<webc/crypto.h>` over `core.h`), and it exists for exactly two jobs: the
+postgres driver speaks SCRAM-SHA-256 itself (SPEC §6.5: no libpq), and cookie signing needs
+a MAC. That is the whole shelf. An app that needs keccak256, secp256k1 or base58check — a
+chain rail — brings those itself, and the honest note is that the first app to do so will
+discover how much C that is.
 
 `auth_secret()` resolves once per process, first match wins: `auth_secret_set(value)` (what
 a test pins), `WEBC_SECRET`, the dev loop's `data/.webc-secret` file, then a random

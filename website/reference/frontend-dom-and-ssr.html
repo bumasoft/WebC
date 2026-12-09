@@ -105,6 +105,7 @@
 <li><a href="../guides/agents.html">Agentic coding</a></li>
 <li><a href="../guides/api.html">The API boundary</a></li>
 <li><a href="../guides/rosetta.html">Coming from React, Solid and Next</a></li>
+<li><a href="../guides/reactive-ports.html">Porting a reactive frontend</a></li>
 <li><a href="../guides/deploy.html">Deploying</a></li>
 </ul></div>
 <div class="sidenav__group">
@@ -434,6 +435,7 @@ csv        data         372    in and out, quoted correctly, by header name
 richtext   data         799    HTML a user wrote, rendered through a policy: parsed, allowed, escaped
 ld         data         307    structured data: the article, the site, the trail, the FAQ — one expression
 search     data          78    a search box that ANDs its words, escapes a typed %, and ranks the title
+re         data          42    the backtracking matcher, and the four features it refuses by name
 i18n       data         106    one app, two languages: catalogs, plurals, direction
 upload     data         302    a file arrives and is checked: magic bytes, a name this side makes up
 time       data          73    dates, ages and two-unit durations, UTC only and proud of it
@@ -452,7 +454,7 @@ overlay    markup           635 B       i18n       data            481 B
 keys       interaction      407 B       icons      markup          354 B
 form       markup             0 B      theme      markup            0 B
 motion     interaction        0 B
-live, csv, search, upload, mail, jobs, limits, pwa — server-side:
+live, csv, search, re, upload, mail, jobs, limits, pwa — server-side:
                                                  no bytes in the browser
 
 the whole shelf, in the browser half:  12.3 KB gz on a floor of 33.9 KB gz</code></pre></div>
@@ -518,7 +520,7 @@ search_where(q, Row_modelof(), FIELDS, WC_ARRLEN(FIELDS), /*limit*/ 20);</code><
 <p><strong><code>jobs</code></strong> — work that outlives the request. <code>WEBC_JOB(send_welcome)</code> declares a job and its work function; the table comes from the model (<code>model_sql_create_table</code>), the claim is one conditional <code>update … where</code>, and a crash is recovered by the lease rather than by a cron sweep. <code>wc_job_worker(n)</code> runs the loop, <code>NAME_later(…, delay)</code> is the one-liner a route calls, and <code>wc_job_failures()</code> is the list you actually want in an admin page.</p>
 <p><strong><code>limits</code></strong> — a rate limit that is one line and a table that cannot grow: 256 fixed slots, four integers per key, oldest evicted. <code>mw_rate_per_ip(60, 60_000)</code> or <code>mw_rate_for(&quot;/login&quot;, …)</code>; the middleware answers 429 with <code>Retry-After</code>. It allocates nothing under attack, because a limiter that allocates under attack fails under attack.</p>
 <p><strong><code>pwa</code></strong> — installable and offline in three calls: <code>pwa_manifest()</code> (JSON, escaped per field), <code>pwa_worker()</code> (navigate → network-first then offline page, assets → cache-first, GET and own-origin only, old caches evicted) and <code>pwa_head()</code>. The cache name is the build id, so a deploy is a new cache and a rollback is an old one.</p>
-<p><strong>What the shelf must never contain:</strong> a CSS framework, a bundler or a generator, an ORM, a timezone database, image processing, a design system, a second router / state / fetch, or a module that needs a bridge verb. Those are all either opinions an app should hold itself, or the core's job.</p>
+<p><strong>What the shelf must never contain:</strong> a CSS framework, a bundler or a generator, an ORM, a timezone database, image processing, a design system, a second router / state / fetch, or a module that needs a bridge verb. Those are all either opinions an app should hold itself, or the core's job. And in <code>re</code>: no lookahead, no lookbehind, no backreferences, no named groups — by design, not by oversight; <code>re_compile</code> rejects them and <code>re_error()</code> names the feature.</p>
 <h2 id="12j-live-bindings-a-node-that-updates-itself">12j. Live bindings: a node that updates itself<a class="h-anchor" href="#12j-live-bindings-a-node-that-updates-itself" aria-label="Link to this section">#</a></h2>
 <p>§11a's rule — a render follows every action — is the right default because it cannot be wrong. It is the wrong <em>price</em> for a value that changes on every keystroke or pointer move: the framework re-runs the whole view and diffs the whole tree to deliver one text node. On a 5 000-element page that is 3.4 ms of C work to emit the same 12-byte <code>text</code> op a binding emits in 200 ns.</p>
 <p>A live binding is that second half. The view says which node carries the value, once:</p>

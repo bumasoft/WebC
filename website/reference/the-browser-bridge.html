@@ -105,6 +105,7 @@
 <li><a href="../guides/agents.html">Agentic coding</a></li>
 <li><a href="../guides/api.html">The API boundary</a></li>
 <li><a href="../guides/rosetta.html">Coming from React, Solid and Next</a></li>
+<li><a href="../guides/reactive-ports.html">Porting a reactive frontend</a></li>
 <li><a href="../guides/deploy.html">Deploying</a></li>
 </ul></div>
 <div class="sidenav__group">
@@ -254,6 +255,7 @@ if (!r.ok) log_warn(&quot;%.*s&quot;, (int)r.error.n, r.error.p);   // its failu
 JVal *v = js_value(r);                    // the parsed value, or null</code></pre></div>
 <p><code>r.error</code> belongs to <em>that</em> call, so three calls in a handler have three answers — <code>js_error()</code> was one slot for the whole module. A failure is also the one thing that is logged once, by the bridge, with the path in it.</p>
 <p>A path is dotted from <code>globalThis</code> and may name a <strong>function</strong> (called with the arguments) or a <strong>property</strong> (read when there are no arguments). An object's fields are only readable when it serialises as data — <code>JSON.stringify</code> of a <code>Response</code> or a <code>MediaQueryList</code> is <code>{}</code>. There are no object handles in C, deliberately: a handle is a lifetime two sides have to agree about. When a call resolves with data, put the one line that unwraps it where JavaScript is written (<code>window.api = { get: async (u) =&gt; (await fetch(u)).json() }</code>).</p>
+<p><strong>The boundary is the design.</strong> <code>js()</code> is a path-call into <code>globalThis</code> — a named function or property — not an evaluator: there is no way to run arbitrary JavaScript from C, and that is the point. When a path does not resolve, the runtime answers <code>no such path: …</code>, and the answer is one of the sanctioned alternatives: the DOM/host APIs (§13d — the verbs are declarations, not shims), or, for behaviour that is genuinely client-only — an age gate, a dismissed banner — a cookie plus a form POST, which works with JavaScript off.</p>
 <p><strong>Promises are callbacks</strong>, not an event loop and not <code>await</code> in C:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">static void on_state(WJs r, void *ctx) {
   if (r.ok) set(state, js_str(r, &quot;&quot;));

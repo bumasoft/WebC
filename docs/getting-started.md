@@ -66,6 +66,11 @@ form parsing, validation, and the SQL text for the `notes` table. `Text` is
 `.max` and `.min` are *string lengths*; numbers use `.gte`/`.lte`. The compiler says
 so if you mix them up.
 
+Not every model is a table. A shape that only ever parses a request body — a signup
+form's two fields — is declared the same way and marked internal: `WEBC_ROW`, or
+`WEBC_MODEL` followed by `WEBC_MODEL_INTERNAL`. No table, no migration, and `webc check`
+skips it. `examples/hello` uses exactly that for its greeting.
+
 ## 4. The table
 
 `migrations/0001_init.sql`:

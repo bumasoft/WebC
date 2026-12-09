@@ -30,6 +30,14 @@ non-blocking I/O that parks the task rather than the thread. `webc_serve` runs a
 accept task per listener and one task per connection; blocking I/O inside a handler
 parks only that task.
 
+**Every task body runs with an arena of its own.** The worker binds a scoped arena at
+task start and releases it at task end — the same mechanism the request path rides — so
+`fmt()`, `text_copy()` and `persist()` work inside a `task_async` body exactly as they do
+in a request. `wc_alloc()` is the allocator that is always task-safe: the arena if one is
+bound, the heap otherwise, so it never assumes a request. But inside a task the bound arena
+is the task's own, and everything allocated there — `wc_alloc()` included — dies with the
+task: a value that must outlive it goes through `persist()` into the app arena.
+
 Cancellation is a value, not a goroutine:
 
 ```c
