@@ -254,6 +254,28 @@ str  str_from_i64(Arena *a, i64 v);
   _Generic((v_), char *: wc_as_str_ptr, const char *: wc_as_str_ptr, int: wc_as_str_num,            \
            long: wc_as_str_num, long long: wc_as_str_num, default: wc_as_str_str)((v_))
 
+// Splitting and joining, because every app hand-rolls them and the hand-rolled form
+// underflows: `rest.n -= at + 1` with `at == rest.n` wraps to SIZE_MAX and the next
+// read SIGBUSes (dx spec 2.3). Both are index-based loops; neither can wrap.
+//
+//   VecStr parts = vec_str_new();          // or a zeroed VecStr
+//   str_split(a, csv, ",", &parts);         // appends; empty parts kept
+//   str line = str_join(a, &parts, "|");
+//
+// str_split keeps empty parts ("a,,b" -> "a", "", "b"), a trailing separator yields a
+// final empty part ("a," -> "a", ""), and empty input yields an empty vector. The
+// separator is matched byte-wise, and for the separators that matter in practice that
+// cannot land inside a codepoint: an ASCII byte never occurs inside a multi-byte UTF-8
+// sequence, and UTF-8 is self-synchronizing, so a separator beginning with a lead byte
+// only matches where a codepoint begins. A separator made purely of continuation bytes
+// is the exception — it matches wherever those bytes appear.
+//
+// VecStr lives in vec.h, which includes this header, so the string section needs only
+// the forward declaration; the parts are allocated in `a`.
+typedef struct VecStr VecStr;
+void str_split(Arena *a, str s, str sep, VecStr *out);
+str  str_join(Arena *a, const VecStr *parts, str sep);
+
 str  str_from_u64(Arena *a, u64 v);
 str  str_from_f64(Arena *a, f64 v);
 bool str_contains(str hay, str needle);
