@@ -174,8 +174,8 @@ include weight does not demand it, so the simpler include stands. `http.h` is al
 `shared.h`'s header comment now states what the view half can see, with the one caveat that
 matters: the accessors read the *current* request, and the browser half has none —
 `webc_req_current()` lives in `http.c`, which is not in the wasm source set — so a view that
-calls `cookie()` and also compiles for the browser guards the call with `#ifndef __wasm__`, the
-guard the framework's own `fe.c` puts around the same call.
+calls `cookie()` and also compiles for the browser guards the call with an `#ifndef` on the
+wasm target, the guard the framework's own `fe.c` puts around the same call.
 
 ## D12 — `db_group_sum` is deferred, with a trigger
 
