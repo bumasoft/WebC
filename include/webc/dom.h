@@ -303,13 +303,19 @@ void wc_prose_inline(str text);
 // Every helper above takes a Text, a str or a literal (WC_AS_STR), so `class_(fmt(…))` has
 // always worked. These exist because a developer writes `class_fmt(…)` first, and that guess
 // should compile rather than teach.
-#define class_fmt(...) class_(fmt(__VA_ARGS__))
-#define style_fmt(...) style(fmt(__VA_ARGS__))
-#define attr_fmt(n_, ...) attr((n_), fmt(__VA_ARGS__))
-#define post_to_fmt(...) post_to(fmt(__VA_ARGS__))
-#define href_fmt(...) href(fmt(__VA_ARGS__))
-#define src_fmt(...) src(fmt(__VA_ARGS__))
-#define id_fmt(...) id_(fmt(__VA_ARGS__))
+//
+// The companions format through fmt_s(...).p, not fmt(): fmt() is deprecated until the next
+// major (it returns Text where the string APIs take str — see core.h), and the framework's
+// own macros must not fire that deprecation inside app code. The signal is for an app's own
+// fmt() calls; fmt_s allocates through the same wc_alloc path and is NUL-terminated, so
+// `.p` is the Text these helpers take.
+#define class_fmt(...) class_(fmt_s(__VA_ARGS__).p)
+#define style_fmt(...) style(fmt_s(__VA_ARGS__).p)
+#define attr_fmt(n_, ...) attr((n_), fmt_s(__VA_ARGS__).p)
+#define post_to_fmt(...) post_to(fmt_s(__VA_ARGS__).p)
+#define href_fmt(...) href(fmt_s(__VA_ARGS__).p)
+#define src_fmt(...) src(fmt_s(__VA_ARGS__).p)
+#define id_fmt(...) id_(fmt_s(__VA_ARGS__).p)
 
 // ---------------------------------------------------------------- sb(): a string built
 //                                                                 for this render

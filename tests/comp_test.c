@@ -22,7 +22,7 @@ void Stepper(Text label) {
     class_("step");
     attr("data-label", label);
     el("span") { text("%s=%lld", label, (long long)get(hits)); }
-    el("button") { named(fmt("bump-%s", label)); text("+"); }
+    el("button") { named(fmt_s("bump-%s", label).p); text("+"); }
   }
 }
 
@@ -253,7 +253,7 @@ static void rows(WBuild *b) {
     for_each(r, g_rows, *r) {
       el("li") {
         attr_i("data-id", *r);
-        comp(Stepper, fmt("r%lld", (long long)*r));
+        comp(Stepper, fmt_s("r%lld", (long long)*r).p);
       }
     }
   }

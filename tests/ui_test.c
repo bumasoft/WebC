@@ -21,7 +21,7 @@ static void switch_view(WBuild *b) {
 
 static void seg_view(WBuild *b) {
   (void)b;
-  seg("filt_all", true, "All", fmt("%lld", (long long)24));
+  seg("filt_all", true, "All", fmt_s("%lld", (long long)24).p);
   seg("sort_num", false, "No.", nullptr);
 }
 

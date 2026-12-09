@@ -41,6 +41,62 @@ static bool session_uid(Arena *a, str secret, str value, i64 *uid) {
   return auth_get_session(&req, secret, uid);
 }
 
+// ---------------------------------------------------------------- session TTL (dx 2.2)
+//
+// The effective TTL is read from the environment once per process, so these tests
+// must run before any test that sets a session — the first auth_set_session() in
+// the file caches whatever the environment says at that moment.
+
+// The expiry a session cookie carries: the value is "<uid>.<exp>.<mac>" and the
+// mac is base64url, which never contains '.', so the first dot separates the uid
+// and the last separates the mac.
+static i64 session_exp(Response *res) {
+  str value = session_value(res);
+  i64 first = str_index(value, '.');
+  i64 last = str_rindex(value, '.');
+  ASSERT(first > 0 && last > first);
+  i64 v = 0;
+  ASSERT(str_to_i64(str_sub(value, (size_t)first + 1, (size_t)last), &v));
+  return v;
+}
+
+TEST(the_effective_ttl_reads_the_env_once) {
+  setenv("WEBC_SESSION_TTL", "12345", 1);
+  ASSERT_EQ(auth_session_ttl(), 12345);
+  // read once, like the secret: an app that changes its environment mid-process
+  // has not changed its configuration
+  setenv("WEBC_SESSION_TTL", "99999", 1);
+  ASSERT_EQ(auth_session_ttl(), 12345);
+  unsetenv("WEBC_SESSION_TTL");
+}
+
+TEST(auth_set_session_ttl_uses_a_positive_ttl) {
+  Arena *a = arena_new(8192);
+  str secret = str_lit("topsecret");
+  Response def = res_empty(200), ttl = res_empty(200);
+  auth_set_session(&def, secret, 4242);          // the cached default: 12345
+  auth_set_session_ttl(&ttl, secret, 4242, 60);  // "remember me", but short
+  // the two exps differ by the difference of the TTLs (± clock between the calls):
+  // 12345 for the default, 60 for this one
+  i64 gap = session_exp(&def) - session_exp(&ttl);
+  ASSERT(gap >= 12345 - 60 - 5 && gap <= 12345 - 60 + 5);
+  i64 uid = 0;
+  ASSERT(session_uid(a, secret, session_value(&ttl), &uid));
+  ASSERT_EQ(uid, 4242);                          // and it still round-trips
+  arena_destroy(a);
+}
+
+TEST(a_non_positive_ttl_falls_back_to_the_default) {
+  str secret = str_lit("topsecret");
+  Response zero = res_empty(200), neg = res_empty(200);
+  auth_set_session_ttl(&zero, secret, 7, 0);
+  auth_set_session_ttl(&neg, secret, 7, -3600);
+  i64 now = wc_wall_ms() / 1000;
+  i64 e_zero = session_exp(&zero), e_neg = session_exp(&neg);
+  ASSERT(e_zero - now >= 12345 - 5 && e_zero - now <= 12345 + 5);  // now + the default
+  ASSERT(e_neg - now >= 12345 - 5 && e_neg - now <= 12345 + 5);
+}
+
 TEST(session_cookie_round_trips) {
   Arena *a = arena_new(8192);
   Response res = res_empty(200);

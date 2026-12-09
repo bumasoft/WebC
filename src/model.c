@@ -34,6 +34,38 @@ const char *wc_enum_name(const WEnumDesc *e, i32 value) {
   return e->names[value];
 }
 
+// ---------------------------------------------------------------- enum registry
+//
+// WEBC_ENUM registers at load time, the way WEBC_MODEL does, and registration is
+// where the collision diagnostic lives: two enums sharing a member name is legal C
+// (the wire names are per-enum, and the codec resolves them against the field's own
+// descriptor), but `system` in two enums reads as a bug at a glance — and in one
+// translation unit it is a compile error, not a warning. So: warn, naming both enums
+// and the member, and keep building. stderr rather than log.h because a wasm build
+// links model.c and not the server-side diagnostics (see the model registry below).
+#define WC_ENUMS_MAX 256
+static const WEnumDesc *g_enums[WC_ENUMS_MAX];
+static i32 g_nenums;
+
+void wc_enum_register(const WEnumDesc *e) {
+  if (!e || !e->name) return;
+  for (i32 i = 0; i < g_nenums; i++) {
+    const WEnumDesc *o = g_enums[i];
+    // The same enum seen twice is the same enum: a header holding WEBC_ENUM expands
+    // once per translation unit, and every copy would otherwise warn against the last.
+    if (strcmp(o->name, e->name) == 0) return;
+    for (i32 m = 0; m < e->n; m++)
+      for (i32 k = 0; k < o->n; k++)
+        if (strcmp(e->names[m], o->names[k]) == 0)
+          fprintf(stderr,
+                  "webc: warning: enum member '%s' is in both %s and %s — the wire names "
+                  "are per-enum, but two members that read alike are a bug waiting to "
+                  "happen; rename one, or use WEBC_ENUM_PREFIXED\n",
+                  e->names[m], o->name, e->name);
+  }
+  if (g_nenums < WC_ENUMS_MAX) g_enums[g_nenums++] = e;
+}
+
 void werrs_add(WErrs *errs, str field, str msg) {
   if (!errs) return;
   if (errs->n >= (i32)WC_COUNTOF(errs->items)) {

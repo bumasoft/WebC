@@ -132,6 +132,7 @@ struct Wg {
   void *db;           // task-local: the database session (src/db.c)
   void *aux;          // task-local: the framework's own slot (src/qcache.c)
   Arena *arena;       // request arena, follows the task across workers
+  Arena *owned_arena; // the task's own arena (task_async): destroyed when the task ends
   void *panic_frame;  // wc_try_begin() frame: on the task's stack, so on the task
   WUnwind unwind;     // the defer()/errdefer() chain and the try() counter
   struct WMutex *held; // mutexes this task holds, released if it dies
@@ -674,6 +675,7 @@ static Wg *g_new(WgFn fn, void *arg, const char *name) {
   g->mu_granted = false;
   g->held = nullptr;
   g->arena = nullptr;
+  g->owned_arena = nullptr;
   g->local = nullptr;
 
   // A plain 256 KiB mapping, no guard page and no canary: Darwin's ucontext
@@ -706,6 +708,15 @@ static void g_free(Wg *g) {
   if (trace_stacks())
     fprintf(stderr, "[stack] free task %llu stack=%p state=%d\n", (unsigned long long)g->id,
             g->stack, (int)g->state);
+  // A task that owned its arena (task_async) gives it back here. The worker has already
+  // unbound it from the thread — p_main swaps g->arena out before freeing — so nothing
+  // on this thread points at it any more. Destroyed by the owned pointer, not by
+  // g->arena: a body that swapped arenas and left one bound would otherwise strand the
+  // arena this task actually owns.
+  if (g->owned_arena) {
+    arena_destroy(g->owned_arena);
+    g->owned_arena = nullptr;
+  }
   g_lock(__LINE__);
   all_del_locked(g);
   g_unlock(__LINE__);
@@ -1599,9 +1610,15 @@ u64 wtask_spawned(void) {
   return atomic_load(&g_next_id);
 }
 
-Wg *wg_spawn(WgFn fn, void *arg, const char *name) {
+// The spawn body, with the arena a task starts with. `owned` marks an arena the task
+// itself created (task_async): the worker binds it around every switch through g->arena,
+// and g_free() destroys it when the task ends. The arena is installed before the task is
+// queued, so the first run on any worker already has it bound.
+static Wg *wg_spawn_a(WgFn fn, void *arg, const char *name, Arena *a) {
   if (!atomic_load(&g_started)) wtask_init(0);
   Wg *g = g_new(fn, arg, name);
+  g->arena = a;
+  g->owned_arena = a;
   g_start(g);
   atomic_fetch_add(&g_live, 1);
   g_lock(__LINE__);
@@ -1628,8 +1645,19 @@ Wg *wg_spawn(WgFn fn, void *arg, const char *name) {
   return g;
 }
 
+Wg *wg_spawn(WgFn fn, void *arg, const char *name) {
+  return wg_spawn_a(fn, arg, name, nullptr);
+}
+
 void task_async(WgFn fn, void *arg) {
-  (void)wg_spawn(fn, arg, "async");
+  // A background task has no request to borrow an arena from: fmt(), text_copy() and
+  // persist() all allocate through wc_arena_get(), which was null in a task body, so
+  // every one of them silently fell back to the heap (dx spec 1.5). The worker binds the
+  // task's arena around each switch — the same mechanism the request path rides — so the
+  // body runs with a scoped arena exactly like a request does; g_free() destroys it when
+  // the task ends. The arena reserves nothing until the first allocation, so a task that
+  // allocates nothing costs a handle.
+  (void)wg_spawn_a(fn, arg, "async", arena_new_labeled(64 * 1024, "task"));
 }
 
 typedef struct JoinBox {

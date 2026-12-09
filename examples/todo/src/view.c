@@ -8,7 +8,7 @@
 // nobody wants ten characters of milliseconds in a list.
 static Text short_time(Text ts) {
   if (!ts || strlen(ts) < 16) return "";
-  return fmt("%.10s %.5s", ts, ts + 11);
+  return fmt_s("%.10s %.5s", ts, ts + 11).p;
 }
 
 static i64 left(const VecTodo *v) {

@@ -175,7 +175,21 @@ char *str_cdup(Arena *a, str s);   // NUL-terminated copy of a str (a or heap)
 // The one growth routine every Vec(T) uses: element size is a parameter, so no
 // collection needs a generated push function.
 void wvec_push_impl(void *at_p, i32 *n, i32 *cap, size_t elem_size, Arena *a, const void *elem);
-Text  fmt(const char *spec, ...) __attribute__((format(printf, 1, 2)));
+// `fmt` returns a Text (a `const char *`) while every string-taking API takes a `str`;
+// the mistake — handing a fmt() result to something that wants a str — compiles with a
+// wall of type errors and no hint of the fix. Deprecated until the next major, when it
+// returns str like fmt_s and fmt_s becomes the alias (SPEC §2, dx spec 1.3). The
+// framework's own headers format through fmt_s(...).p — the same wc_alloc path, the same
+// NUL terminator — so the deprecation stays a signal aimed at app code, not at the
+// macros apps are told to use.
+//
+// Keep this declaration on one line: `webc api` counts single-line declarations, and
+// the wrapped form of 1.3 dropped fmt off the ledger while the function stayed — the
+// ratchet stopped guarding a name that was still there. clang-format off keeps
+// `make fmt` from wrapping it back.
+// clang-format off
+Text fmt(const char *spec, ...) __attribute__((format(printf,1,2),deprecated("use fmt_s: it returns str")));
+// clang-format on
 str   fmt_s(const char *spec, ...) __attribute__((format(printf, 1, 2))); // the same, as a str
 
 // ---------------------------------------------------------------- numbers as text
@@ -245,6 +259,28 @@ str  str_from_i64(Arena *a, i64 v);
 #define WC_AS_STR(v_)                                                                              \
   _Generic((v_), char *: wc_as_str_ptr, const char *: wc_as_str_ptr, int: wc_as_str_num,            \
            long: wc_as_str_num, long long: wc_as_str_num, default: wc_as_str_str)((v_))
+
+// Splitting and joining, because every app hand-rolls them and the hand-rolled form
+// underflows: `rest.n -= at + 1` with `at == rest.n` wraps to SIZE_MAX and the next
+// read SIGBUSes (dx spec 2.3). Both are index-based loops; neither can wrap.
+//
+//   VecStr parts = vec_str_new();          // or a zeroed VecStr
+//   str_split(a, csv, ",", &parts);         // appends; empty parts kept
+//   str line = str_join(a, &parts, "|");
+//
+// str_split keeps empty parts ("a,,b" -> "a", "", "b"), a trailing separator yields a
+// final empty part ("a," -> "a", ""), and empty input yields an empty vector. The
+// separator is matched byte-wise, and for the separators that matter in practice that
+// cannot land inside a codepoint: an ASCII byte never occurs inside a multi-byte UTF-8
+// sequence, and UTF-8 is self-synchronizing, so a separator beginning with a lead byte
+// only matches where a codepoint begins. A separator made purely of continuation bytes
+// is the exception — it matches wherever those bytes appear.
+//
+// VecStr lives in vec.h, which includes this header, so the string section needs only
+// the forward declaration; the parts are allocated in `a`.
+typedef struct VecStr VecStr;
+void str_split(Arena *a, str s, str sep, VecStr *out);
+str  str_join(Arena *a, const VecStr *parts, str sep);
 
 str  str_from_u64(Arena *a, u64 v);
 str  str_from_f64(Arena *a, f64 v);

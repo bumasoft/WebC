@@ -3,6 +3,7 @@
 #define _DARWIN_C_SOURCE 1
 #define _GNU_SOURCE 1
 #include <webc/core.h>
+#include <webc/vec.h> // str_split/str_join take a VecStr; core.h only forward-declares it
 
 #include "internal.h"
 
@@ -609,21 +610,34 @@ str fmt_s(const char *spec, ...) {
   return (str){out, (size_t)n};
 }
 
-Text fmt(const char *spec, ...) {
-  va_list ap;
-  va_start(ap, spec);
+// The implementation behind fmt(): the framework's own code formats Text through this,
+// so the deprecation that exists to catch app mistakes (a Text handed where a str is
+// wanted) does not fire on the framework's own call sites.
+static Text wc_fmt_impl(const char *spec, va_list ap) {
   va_list cp;
   va_copy(cp, ap);
   int n = vsnprintf(nullptr, 0, spec, cp);
   va_end(cp);
-  if (n < 0) {
-    va_end(ap);
-    return "";
-  }
+  if (n < 0) return "";
   char *out = wc_alloc((size_t)n + 1);
   vsnprintf(out, (size_t)n + 1, spec, ap);
-  va_end(ap);
   return out;
+}
+
+Text wc_fmt_text(const char *spec, ...) {
+  va_list ap;
+  va_start(ap, spec);
+  Text r = wc_fmt_impl(spec, ap);
+  va_end(ap);
+  return r;
+}
+
+Text fmt(const char *spec, ...) {
+  va_list ap;
+  va_start(ap, spec);
+  Text r = wc_fmt_impl(spec, ap);
+  va_end(ap);
+  return r;
 }
 
 Text text_copy(const char *s) {
@@ -664,7 +678,7 @@ Text fmt_num_u(u64 v) {
 
 Text fmt_money_c(double v, const char *sym) {
   const char *s = sym ? sym : "$";
-  if (v > -0.5 && v < 0.5) return fmt("%s0", s); // under half a unit is no money at all
+  if (v > -0.5 && v < 0.5) return wc_fmt_text("%s0", s); // under half a unit is no money at all
   bool neg = v < 0;
   double a = neg ? -v : v;
   size_t sl = strlen(s);
@@ -695,7 +709,7 @@ Text fmt_compact(double v) {
   else if (a >= 1e9)  { unit = "B"; scale = 1e9; }
   else if (a >= 1e6)  { unit = "M"; scale = 1e6; }
   else if (a >= 1e3)  { unit = "k"; scale = 1e3; }
-  if (!*unit) return fmt("%g", v);
+  if (!*unit) return wc_fmt_text("%g", v);
   double s = v / scale;
   double as = s < 0 ? -s : s;
   char *out = wc_alloc(32);
@@ -803,6 +817,59 @@ str str_dup(Arena *a, str s) {
   if (s.n) memcpy(p, s.p, s.n);
   p[s.n] = 0;
   return (str){p, s.n};
+}
+
+// Index-based throughout: the hand-rolled split this replaces underflowed a size_t
+// (`rest.n -= at + 1` with at == rest.n) and SIGBUSed on the next read (dx spec 2.3).
+void str_split(Arena *a, str s, str sep, VecStr *out) {
+  if (!out) return;
+  if (s.n == 0) return; // empty input yields an empty vector, not one empty part
+  if (!out->arena) out->arena = a;
+  if (sep.n == 0) { // an empty separator matches nowhere: the whole string is one part
+    str one = s;
+    wvec_push_impl(&out->at, &out->n, &out->cap, sizeof(str), a, &one);
+    return;
+  }
+  size_t start = 0;
+  for (size_t i = 0; i + sep.n <= s.n;) {
+    bool hit = true;
+    for (size_t k = 0; k < sep.n; k++)
+      if (s.p[i + k] != sep.p[k]) {
+        hit = false;
+        break;
+      }
+    if (hit) {
+      str part = str_sub(s, start, i);
+      wvec_push_impl(&out->at, &out->n, &out->cap, sizeof(str), a, &part);
+      i += sep.n;
+      start = i;
+    } else {
+      i++;
+    }
+  }
+  // the final part, which is empty when the input ended with a separator
+  str last = str_sub(s, start, s.n);
+  wvec_push_impl(&out->at, &out->n, &out->cap, sizeof(str), a, &last);
+}
+
+str str_join(Arena *a, const VecStr *parts, str sep) {
+  size_t total = 0;
+  i32 n = parts ? parts->n : 0;
+  for (i32 i = 0; i < n; i++) total += parts->at[i].n;
+  if (n > 1) total += sep.n * (size_t)(n - 1);
+  char *out = arena_alloc(a, total + 1);
+  size_t at = 0;
+  for (i32 i = 0; i < n; i++) {
+    if (i) {
+      memcpy(out + at, sep.p, sep.n);
+      at += sep.n;
+    }
+    str part = parts->at[i];
+    if (part.n) memcpy(out + at, part.p, part.n);
+    at += part.n;
+  }
+  out[at] = 0;
+  return (str){out, at};
 }
 
 char *str_cstr(Arena *a, str s) {

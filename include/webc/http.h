@@ -753,8 +753,9 @@ WErrKind wc_body_error_kind(void);
 #define body_error_kind() (wc_body_error_kind())
 
 // `fail(404, "no todo %lld", (long long)id);` — answer with a status and a
-// sentence, from anywhere in the handler.
-#define fail(status_, ...) webc_fail((status_), "error", fmt(__VA_ARGS__))
+// sentence, from anywhere in the handler. fmt_s(...).p, not fmt(): fmt() is deprecated
+// (core.h) and the framework's own macros must not fire that in app code.
+#define fail(status_, ...) webc_fail((status_), "error", fmt_s(__VA_ARGS__).p)
 
 // `return page(Todos, db_all(Todo));` — server-rendered into public/index.html
 // when the project has one, into a bare fragment when it does not.
@@ -809,7 +810,7 @@ Response wc_page_auto(i32 status, void (*fn)(struct WBuild *, void *), void *ctx
 #define must_with(status_, v_, ...)                                            \
   __extension__({                                                              \
     __auto_type wc_must_v_ = (v_);                                             \
-    if (!wc_must_v_) webc_fail((status_), "error", fmt(__VA_ARGS__));            \
+    if (!wc_must_v_) webc_fail((status_), "error", fmt_s(__VA_ARGS__).p);        \
     wc_must_v_;                                                                \
   })
 

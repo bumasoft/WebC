@@ -166,7 +166,7 @@ static Response text_route(Request *req) {
   (void)req;
   Text seg = path("slug");
   Text q = query_text("q");
-  return res_text(200, fmt("%s|%s", seg, q));
+  return res_text(200, fmt_s("%s|%s", seg, q));
 }
 
 TEST(path_and_query_have_a_text_flavour) {

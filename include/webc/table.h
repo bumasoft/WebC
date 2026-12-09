@@ -199,7 +199,7 @@ static inline void wc_table_pager_(WTable *t, const char *hook, WEventFn fn, con
     attr("aria-label", unit && *unit ? unit : "Pagination");
     el("span") {
       class_("pager-count");
-      text(fmt("%lld–%lld of %lld", (long long)from, (long long)to, (long long)t->n));
+      text(fmt_s("%lld–%lld of %lld", (long long)from, (long long)to, (long long)t->n).p);
     }
     for (i32 step = -1; step <= 1; step += 2) {
       bool off = step < 0 ? t->page == 0 : t->page >= pages - 1;
@@ -214,7 +214,7 @@ static inline void wc_table_pager_(WTable *t, const char *hook, WEventFn fn, con
     }
     el("span") {
       class_("pager-page");
-      text(fmt("%lld / %lld", (long long)t->page + 1, (long long)pages));
+      text(fmt_s("%lld / %lld", (long long)t->page + 1, (long long)pages).p);
     }
   }
 }

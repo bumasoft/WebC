@@ -12,6 +12,10 @@
 // Case-insensitive substring search. `needle` is a literal, so it is bounded by NUL.
 bool str_ci_contains(str hay, const char *needle);
 
+// The Text formatter behind the deprecated `fmt()`: the framework's own call sites use
+// this so the deprecation — which exists to catch app mistakes — stays quiet in-tree.
+Text wc_fmt_text(const char *spec, ...) __attribute__((format(printf, 1, 2)));
+
 // The last field of a protocol line ("text <id> the rest of it"): the rest of the line,
 // with backslashes and newlines escaped so the line stays one line both ways.
 void wc_line_esc(Buf *b, str v);

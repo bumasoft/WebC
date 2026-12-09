@@ -1,11 +1,28 @@
-# webc api — 1843 names, 1007 macros, 836 prototypes, 58 headers
-# of those, 268 are standard-library names (opt-in) and 1575 are core
+# webc api — 1918 names, 1074 macros, 844 prototypes, 59 headers
+# of those, 271 are standard-library names (opt-in) and 1647 are core
 # written by `webc api --write`, checked by `webc api` (P10's surface ratchet).
 # A name that leaves this file was deleted on purpose. A name that appears was
 # added — and adding one is the change the budget exists to make you think about.
+# 1917: `fmt` returns to the ledger — it never left the surface, only the scanner's
+# sight: the 1.3 deprecation wrapped the declaration onto two lines, and `webc api`
+# counts single-line declarations, so fmt left the ledger while still existing. The
+# declaration is single-line again (clang-format off keeps it that way); the budget
+# pays for the name the ratchet had stopped guarding.
+# 1916: `re_compile`, `re_match`, `re_error` — the re module's three (SPEC §12i's
+# shelf): the matcher an app reaches for when a hand-rolled list match grows up, and
+# the name of the feature it refuses.
+# 1916: `WEBC_ENUM_PREFIXED`, `WC_ENUM_MEMBER_P`, `wc_enum_register` — enum member
+# collisions warn at boot (SPEC §4, dx 1.2): the collision registry, and the prefix
+# that namespaces two enums whose C names would collide while the wire names stay bare.
+# 1916: `WC_MAP2_S` and its 64 arities — WC_MAP_S with the prefix carried through the
+# member list, so WEBC_ENUM_PREFIXED can expand a prefixed enum (SPEC §4).
+# 1916: `auth_session_ttl`, `auth_set_session_ttl` — the session TTL is configurable
+# (SPEC §10, dx 2.2): WEBC_SESSION_TTL is read once per process, and a login can ask
+# for a lifetime of its own.
+# 1916: `str_split`, `str_join` — index-based split and join (SPEC §2, dx 2.3): the
+# pair every app hand-rolls, and the hand-rolled form underflows on a trailing
+# separator.
 # 1843: `db_insert_` — the function `db_insert` expands to. It writes the new key back into
-# the model's pk field, which is what `db_save_` has always done; before it the macro threw
-# the key away and `obj.id` stayed 0 after a successful insert. One name, one bug closed.
 # 1842: `wc_live_never_opened` — the live module's runtime backstop: the wasm glue
 # (src/wasm_glue.c) queries it so a live channel that was never opened still resolves
 # instead of faulting. It merged in abdddb0 with a regression test (check_wiring), but
@@ -33,6 +50,7 @@
 # module richtext 7
 # module ld 9
 # module search 14
+# module re 3
 # module i18n 23
 # module upload 11
 # module time 17
@@ -197,6 +215,7 @@ WC_ENUMOF_u32
 WC_ENUMOF_u64
 WC_ENUMOF_u8
 WC_ENUM_MEMBER
+WC_ENUM_MEMBER_P
 WC_ENUM_STR
 WC_EQ_KEY
 WC_ERRDEFER_
@@ -309,6 +328,71 @@ WC_LIVE_TICK_MS
 WC_LOG_F_
 WC_LOG_N_
 WC_MAP
+WC_MAP2_S
+WC_MAP2_S_1
+WC_MAP2_S_10
+WC_MAP2_S_11
+WC_MAP2_S_12
+WC_MAP2_S_13
+WC_MAP2_S_14
+WC_MAP2_S_15
+WC_MAP2_S_16
+WC_MAP2_S_17
+WC_MAP2_S_18
+WC_MAP2_S_19
+WC_MAP2_S_2
+WC_MAP2_S_20
+WC_MAP2_S_21
+WC_MAP2_S_22
+WC_MAP2_S_23
+WC_MAP2_S_24
+WC_MAP2_S_25
+WC_MAP2_S_26
+WC_MAP2_S_27
+WC_MAP2_S_28
+WC_MAP2_S_29
+WC_MAP2_S_3
+WC_MAP2_S_30
+WC_MAP2_S_31
+WC_MAP2_S_32
+WC_MAP2_S_33
+WC_MAP2_S_34
+WC_MAP2_S_35
+WC_MAP2_S_36
+WC_MAP2_S_37
+WC_MAP2_S_38
+WC_MAP2_S_39
+WC_MAP2_S_4
+WC_MAP2_S_40
+WC_MAP2_S_41
+WC_MAP2_S_42
+WC_MAP2_S_43
+WC_MAP2_S_44
+WC_MAP2_S_45
+WC_MAP2_S_46
+WC_MAP2_S_47
+WC_MAP2_S_48
+WC_MAP2_S_49
+WC_MAP2_S_5
+WC_MAP2_S_50
+WC_MAP2_S_51
+WC_MAP2_S_52
+WC_MAP2_S_53
+WC_MAP2_S_54
+WC_MAP2_S_55
+WC_MAP2_S_56
+WC_MAP2_S_57
+WC_MAP2_S_58
+WC_MAP2_S_59
+WC_MAP2_S_6
+WC_MAP2_S_60
+WC_MAP2_S_61
+WC_MAP2_S_62
+WC_MAP2_S_63
+WC_MAP2_S_64
+WC_MAP2_S_7
+WC_MAP2_S_8
+WC_MAP2_S_9
 WC_MAP_1
 WC_MAP_10
 WC_MAP_11
@@ -583,6 +667,7 @@ WEBC_DB_H
 WEBC_DOCUMENT
 WEBC_DOM_H
 WEBC_ENUM
+WEBC_ENUM_PREFIXED
 WEBC_FE_H
 WEBC_HOST_H
 WEBC_HTTP_H
@@ -659,7 +744,9 @@ auth_hash_password
 auth_hash_password_iters
 auth_secret
 auth_secret_set
+auth_session_ttl
 auth_set_session
+auth_set_session_ttl
 auth_verify
 auth_verify_password
 badge
@@ -1170,6 +1257,9 @@ rate_hit
 rate_ok
 rate_reset
 rate_wait_ms
+re_compile
+re_error
+re_match
 read_minutes
 read_time
 redirect
@@ -1356,7 +1446,9 @@ str_has_prefix
 str_has_prefix_c
 str_has_suffix
 str_hash
+str_join
 str_lower
+str_split
 str_sub
 str_to_f64
 str_to_i64
@@ -1515,6 +1607,7 @@ wc_dur_ms
 wc_dur_secs
 wc_el_open
 wc_el_pop
+wc_enum_register
 wc_env_set
 wc_err_pending
 wc_err_pending_ptr

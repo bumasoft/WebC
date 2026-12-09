@@ -120,6 +120,14 @@ typedef struct TaskResult {
 // answers ok = false with WEBC_EEXTERNAL ("task panicked"). A handle whose result is set
 // before the work runs can never report this, and the type then promises an error nobody
 // can observe.
+//
+// **Allocating inside a task:** a task_async body runs with a scoped arena of its own —
+// the worker binds it at task start and it is released at task end — so fmt(),
+// text_copy() and persist() work inside a task body exactly as they do in a request.
+// wc_alloc() is the allocator that is always task-safe: the arena if one is bound, the
+// heap otherwise, so it never assumes a request. But inside a task the bound arena is
+// the task's own, and everything allocated there — wc_alloc() included — dies with the
+// task: a value that must outlive it goes through persist() into the app arena.
 void        task_async(WgFn fn, void *arg);
 WTaskHandle *task_result(WgFn fn, void *arg);
 TaskResult  task_join(WTaskHandle *h);
