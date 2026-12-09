@@ -44,6 +44,11 @@ typedef struct WQual {
                       // second model kept in sync by hand
   bool json_array;    // Vec fields: array of scalars
   bool sensitive;     // redacted by the logger
+  // `.no_auto = true` — an integer pk the *app* assigns. Spelled with the `no_` prefix
+  // because `auto` is a C keyword and `.auto = false` is not a designated initialiser
+  // the compiler will read; the shape it names is a relation-as-pk (a one-to-one keyed
+  // by its own FK), where the database assigning a rowid is the corruption.
+  bool no_auto;
   i32  max, min;      // string length bounds (0 = unset)
   f64  gte, lte;      // numeric bounds; NaN = unset
   const char *format; // "email", "uuid", "url", "date"

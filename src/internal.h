@@ -19,6 +19,12 @@ void wc_line_esc(Buf *b, str v);
 // Text going into HTML: `&`, `<`, `>`, `"` and `'` become entities.
 void wc_html_esc_buf(Buf *b, str s);
 
+// Can this collection's elements be spelled as a JSON scalar? A Vec column is a JSON
+// array in text, and only scalars have one — so the SQL mapper (src/db.c) asks this before
+// it binds, and the boot warning (model_register) asks it to say what cannot be stored.
+// One predicate, two callers: a second copy is a column that binds NULL in silence.
+bool wc_vec_elem_is_scalar(u8 k);
+
 // The next `k=v` of a `k=v&k=v` string — a form body, a query string, a driver's
 // connection parameters. `*i` carries the position between calls; false at the end. A pair
 // with no '=' comes back with an empty value, and empty pairs are skipped, so `a=1&&b=2`
