@@ -248,13 +248,13 @@ GET(&quot;/&quot;) {
 
 GET(&quot;/hello/:name&quot;) {
   Greeting g = {.name = path(&quot;name&quot;)};
-  g.greeting = fmt(&quot;Hello, %s.&quot;, g.name);
+  g.greeting = fmt_s(&quot;Hello, %s.&quot;, g.name).p;
   return json(200, Greeting, &amp;g);
 }
 
 POST(&quot;/greet&quot;) {
   Greeting g = body(Greeting);
-  g.greeting = fmt(&quot;Hello, %s.&quot;, g.name);
+  g.greeting = fmt_s(&quot;Hello, %s.&quot;, g.name).p;
   return page(Home, &amp;g);
 }
 
@@ -273,7 +273,7 @@ str webc_seed(Arena *a) {
   Request *r = webc_req_current();
   if (r &amp;&amp; str_eq_c(r-&gt;path, &quot;/greet&quot;)) {
     g = body(Greeting);
-    g.greeting = fmt(&quot;Hello, %s.&quot;, g.name);
+    g.greeting = fmt_s(&quot;Hello, %s.&quot;, g.name).p;
   }
   return model_to_json(a, Greeting_modelof(), &amp;g);
 }</code></pre></div>

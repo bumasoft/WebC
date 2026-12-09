@@ -393,7 +393,7 @@ static i32 insert_index(i32 lane, i32 raw, bool after, i32 over) {
 static void drag_clear(void) {
   set(carrying, false);
   set(drag_id, (i64)-1);
-  set(drag_title, fmt(&quot;&quot;));
+  set(drag_title, fmt_s(&quot;&quot;).p);
   set(drag_lane, -1);
   set(drag_from, -1);
   set(drop_lane, -1);
@@ -597,7 +597,7 @@ view(Board, BoardCtx *c) {
               class_(&quot;icon-btn lane-add&quot;);
               named(&quot;lane_add&quot;);
               attr_i(&quot;data-lane&quot;, lane);
-              aria_label(fmt(&quot;Add a card to %s&quot;, lane_name(lane)));
+              aria_label(fmt_s(&quot;Add a card to %s&quot;, lane_name(lane)).p);
               icon(WC_ICON_PLUS, 0);
             }
           }

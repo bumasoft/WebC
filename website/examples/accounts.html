@@ -323,8 +323,8 @@ static Text sentence(Text in) {
   size_t n = strlen(in);
   char first = (in[0] &gt;= 'a' &amp;&amp; in[0] &lt;= 'z') ? (char)(in[0] - ('a' - 'A')) : in[0];
   char last = in[n - 1];
-  if (last == '.' || last == '!' || last == '?') return fmt(&quot;%c%s&quot;, first, in + 1);
-  return fmt(&quot;%c%s.&quot;, first, in + 1);
+  if (last == '.' || last == '!' || last == '?') return fmt_s(&quot;%c%s&quot;, first, in + 1).p;
+  return fmt_s(&quot;%c%s.&quot;, first, in + 1).p;
 }
 
 // &quot;2026-11-13T07:42:48Z&quot; -&gt; &quot;13 November 2026&quot;. The stored value is a timestamp; the page
@@ -332,14 +332,14 @@ static Text sentence(Text in) {
 static Text long_date(Text iso) {
   if (!iso || !*iso) return &quot;&quot;;
   str s = fmt_date_iso(iso, &quot;%e %B %Y&quot;);
-  return s.p ? fmt(&quot;%.*s&quot;, (int)s.n, s.p) : &quot;&quot;;
+  return s.p ? fmt_s(&quot;%.*s&quot;, (int)s.n, s.p).p : &quot;&quot;;
 }
 
 static Text initial(Text email) {
   if (!email || !*email) return &quot;?&quot;;
   char c = email[0];
   if (c &gt;= 'a' &amp;&amp; c &lt;= 'z') c = (char)(c - ('a' - 'A'));
-  return fmt(&quot;%c&quot;, c);
+  return fmt_s(&quot;%c&quot;, c).p;
 }
 
 static void brand_lockup(const char *where) {
@@ -380,9 +380,9 @@ static void input(const Input *in, bool bad) {
       if (in-&gt;focus) attr(&quot;autofocus&quot;, &quot;&quot;);
       required();
       if (bad) attr(&quot;aria-invalid&quot;, &quot;true&quot;);
-      if (bad &amp;&amp; has_hint) attr(&quot;aria-describedby&quot;, fmt(&quot;%s-hint form-error&quot;, in-&gt;name));
+      if (bad &amp;&amp; has_hint) attr(&quot;aria-describedby&quot;, fmt_s(&quot;%s-hint form-error&quot;, in-&gt;name));
       else if (bad) attr(&quot;aria-describedby&quot;, &quot;form-error&quot;);
-      else if (has_hint) attr(&quot;aria-describedby&quot;, fmt(&quot;%s-hint&quot;, in-&gt;name));
+      else if (has_hint) attr(&quot;aria-describedby&quot;, fmt_s(&quot;%s-hint&quot;, in-&gt;name));
     }
     if (has_hint) el(&quot;p&quot;) { class_(&quot;hint&quot;); id_fmt(&quot;%s-hint&quot;, in-&gt;name); text(&quot;%s&quot;, in-&gt;hint); }
   }

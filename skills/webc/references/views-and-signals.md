@@ -441,13 +441,13 @@ void Card(Text title, WKids inner) {
   }
 }
 
-static void body(void *ctx) { el("p") { text("%s", (const char *)ctx); } }
+static void page_body(void *ctx) { el("p") { text("%s", (const char *)ctx); } }
 
 static Text msg = "the children belong to the caller";
 
 view(Page) {
   el("main") {
-    comp(Card, "Hello", kids_of(body, msg));      // no_kids() when there are none
+    comp(Card, "Hello", kids_of(page_body, msg));   // no_kids() when there are none
     comp(Card, "Empty", no_kids);
   }
 }
