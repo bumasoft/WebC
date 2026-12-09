@@ -26,7 +26,7 @@ webc stdlib --used           # what this app already includes
 | `live` | interaction | rooms over SSE: whole documents, coalesced, a dead tab costs nothing |
 | `csv` | data | in and out, quoted correctly, by header name |
 | `search` | data | a search box that ANDs its words, escapes a typed `%`, and ranks the title |
-| `re` | data | a small regex matcher: literals, classes, alternation — no lookahead, by design |
+| `re` | data | the backtracking matcher, and the four features it refuses by name |
 | `i18n` | data | one app, two languages: catalogs, plurals, direction |
 | `upload` | data | a file arrives and is checked: magic bytes, a name this side makes up |
 | `time` | data | dates, ages and two-unit durations, UTC only and proud of it |
@@ -199,19 +199,23 @@ declaration, so adding a field to a struct adds a field to the form.
 
 `re` is a small regex matcher for the three places apps actually reach for regex: moderation
 block/alert lists, search refinement, admin filters. It is a backtracking matcher over a deliberate
-subset — literals, `.`, `*`, `+`, `?`, character classes `[a-z]`, alternation `|`, groups `()`,
-anchors `^`/`$`, `\b`, and backslash escapes:
+subset — literals, `.`, `*`, `+`, `?` (greedy), character classes `[a-z]` (ranges, the negated
+`[^a-z]`), alternation `|`, groups `()` and `(?:)`, the anchors `^` and `$`, the word boundary
+`\b`, backslash escapes, and the `\d` `\w` `\s` shorthands:
 
 ```text
-const WRegex *re_compile(Arena *a, str pattern);   // null + an error str on bad syntax
-bool re_match(const WRegex *re, str s);
+const WRegex *re_compile(Arena *a, str pattern);   // null on bad syntax; re_error() says why
+bool          re_match(const WRegex *re, str s);   // a search: does re match anywhere in s?
+str           re_error(void);                      // the last re_compile failure, or ""
 ```
 
-Compile once, match many: a blocklist is compiled at boot and matched per comment, and a bad pattern
-is a null with a message naming the feature, not a crash.
+`re_match` answers "does the pattern match *anywhere* in `s`" — a search, not a full-string test,
+so anchor with `^` and `$` for an exact one. Compile once, match many: a blocklist is compiled at
+boot and matched per comment, and a bad pattern is a null from `re_compile` with `re_error()` naming
+the feature, not a crash.
 
 **What it refuses: lookahead, lookbehind, backreferences, named groups.** `re_compile` rejects them
-with a message naming the feature. The lists that were written "lookaheads-by-convention" get
+with `re_error()` naming the feature. The lists that were written "lookaheads-by-convention" get
 rewritten as plain alternations, which is what the convention existed to avoid.
 
 ## What the shelf must never contain

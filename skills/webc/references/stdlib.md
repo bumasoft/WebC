@@ -6,7 +6,7 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/stdlib.md`
-- line 250: `docs/reference.md` — 12i. The standard library: `webc/<module>.h`
+- line 254: `docs/reference.md` — 12i. The standard library: `webc/<module>.h`
 
 ---
 
@@ -38,7 +38,7 @@ webc stdlib --used           # what this app already includes
 | `live` | interaction | rooms over SSE: whole documents, coalesced, a dead tab costs nothing |
 | `csv` | data | in and out, quoted correctly, by header name |
 | `search` | data | a search box that ANDs its words, escapes a typed `%`, and ranks the title |
-| `re` | data | a small regex matcher: literals, classes, alternation — no lookahead, by design |
+| `re` | data | the backtracking matcher, and the four features it refuses by name |
 | `i18n` | data | one app, two languages: catalogs, plurals, direction |
 | `upload` | data | a file arrives and is checked: magic bytes, a name this side makes up |
 | `time` | data | dates, ages and two-unit durations, UTC only and proud of it |
@@ -211,19 +211,23 @@ declaration, so adding a field to a struct adds a field to the form.
 
 `re` is a small regex matcher for the three places apps actually reach for regex: moderation
 block/alert lists, search refinement, admin filters. It is a backtracking matcher over a deliberate
-subset — literals, `.`, `*`, `+`, `?`, character classes `[a-z]`, alternation `|`, groups `()`,
-anchors `^`/`$`, `\b`, and backslash escapes:
+subset — literals, `.`, `*`, `+`, `?` (greedy), character classes `[a-z]` (ranges, the negated
+`[^a-z]`), alternation `|`, groups `()` and `(?:)`, the anchors `^` and `$`, the word boundary
+`\b`, backslash escapes, and the `\d` `\w` `\s` shorthands:
 
 ```text
-const WRegex *re_compile(Arena *a, str pattern);   // null + an error str on bad syntax
-bool re_match(const WRegex *re, str s);
+const WRegex *re_compile(Arena *a, str pattern);   // null on bad syntax; re_error() says why
+bool          re_match(const WRegex *re, str s);   // a search: does re match anywhere in s?
+str           re_error(void);                      // the last re_compile failure, or ""
 ```
 
-Compile once, match many: a blocklist is compiled at boot and matched per comment, and a bad pattern
-is a null with a message naming the feature, not a crash.
+`re_match` answers "does the pattern match *anywhere* in `s`" — a search, not a full-string test,
+so anchor with `^` and `$` for an exact one. Compile once, match many: a blocklist is compiled at
+boot and matched per comment, and a bad pattern is a null from `re_compile` with `re_error()` naming
+the feature, not a crash.
 
 **What it refuses: lookahead, lookbehind, backreferences, named groups.** `re_compile` rejects them
-with a message naming the feature. The lists that were written "lookaheads-by-convention" get
+with `re_error()` naming the feature. The lists that were written "lookaheads-by-convention" get
 rewritten as plain alternations, which is what the convention existed to avoid.
 
 ## What the shelf must never contain
@@ -284,6 +288,7 @@ csv        data         372    in and out, quoted correctly, by header name
 richtext   data         799    HTML a user wrote, rendered through a policy: parsed, allowed, escaped
 ld         data         307    structured data: the article, the site, the trail, the FAQ — one expression
 search     data          78    a search box that ANDs its words, escapes a typed %, and ranks the title
+re         data          42    the backtracking matcher, and the four features it refuses by name
 i18n       data         106    one app, two languages: catalogs, plurals, direction
 upload     data         302    a file arrives and is checked: magic bytes, a name this side makes up
 time       data          73    dates, ages and two-unit durations, UTC only and proud of it
@@ -307,7 +312,7 @@ overlay    markup           635 B       i18n       data            481 B
 keys       interaction      407 B       icons      markup          354 B
 form       markup             0 B      theme      markup            0 B
 motion     interaction        0 B
-live, csv, search, upload, mail, jobs, limits, pwa — server-side:
+live, csv, search, re, upload, mail, jobs, limits, pwa — server-side:
                                                  no bytes in the browser
 
 the whole shelf, in the browser half:  12.3 KB gz on a floor of 33.9 KB gz
@@ -520,5 +525,5 @@ id, so a deploy is a new cache and a rollback is an old one.
 **What the shelf must never contain:** a CSS framework, a bundler or a generator, an ORM,
 a timezone database, image processing, a design system, a second router / state / fetch, or
 a module that needs a bridge verb. Those are all either opinions an app should hold itself,
-or the core's job. And in `re`: no lookahead, no lookbehind, no backreferences — by design,
-not by oversight; `re_compile` rejects them with a message naming the feature.
+or the core's job. And in `re`: no lookahead, no lookbehind, no backreferences, no named groups —
+by design, not by oversight; `re_compile` rejects them and `re_error()` names the feature.

@@ -1416,6 +1416,7 @@ csv        data         372    in and out, quoted correctly, by header name
 richtext   data         799    HTML a user wrote, rendered through a policy: parsed, allowed, escaped
 ld         data         307    structured data: the article, the site, the trail, the FAQ — one expression
 search     data          78    a search box that ANDs its words, escapes a typed %, and ranks the title
+re         data          42    the backtracking matcher, and the four features it refuses by name
 i18n       data         106    one app, two languages: catalogs, plurals, direction
 upload     data         302    a file arrives and is checked: magic bytes, a name this side makes up
 time       data          73    dates, ages and two-unit durations, UTC only and proud of it
@@ -1439,7 +1440,7 @@ overlay    markup           635 B       i18n       data            481 B
 keys       interaction      407 B       icons      markup          354 B
 form       markup             0 B      theme      markup            0 B
 motion     interaction        0 B
-live, csv, search, upload, mail, jobs, limits, pwa — server-side:
+live, csv, search, re, upload, mail, jobs, limits, pwa — server-side:
                                                  no bytes in the browser
 
 the whole shelf, in the browser half:  12.3 KB gz on a floor of 33.9 KB gz
@@ -1652,8 +1653,8 @@ id, so a deploy is a new cache and a rollback is an old one.
 **What the shelf must never contain:** a CSS framework, a bundler or a generator, an ORM,
 a timezone database, image processing, a design system, a second router / state / fetch, or
 a module that needs a bridge verb. Those are all either opinions an app should hold itself,
-or the core's job. And in `re`: no lookahead, no lookbehind, no backreferences — by design,
-not by oversight; `re_compile` rejects them with a message naming the feature.
+or the core's job. And in `re`: no lookahead, no lookbehind, no backreferences, no named groups —
+by design, not by oversight; `re_compile` rejects them and `re_error()` names the feature.
 
 
 §11a's rule — a render follows every action — is the right default because it cannot be
