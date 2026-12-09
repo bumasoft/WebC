@@ -231,11 +231,15 @@ model_validate(Todo_modelof(), &t, &errs);
 db_insert(db, Todo, &t);
 ```
 
+`db_insert` writes the new key back into the struct's pk field, exactly as `db_save` does —
+a successful insert leaves `t.id` holding the row's key, not zero.
+
 Qualifiers (all designated initialisers, so the compiler checks them):
 
 | qualifier | meaning |
 |---|---|
 | `.pk = true` | primary key; an integer pk is assigned by the database |
+| `.auto = false` | an integer pk the app assigns; use for a relation-as-pk (one-to-one keyed by its FK). Without it the database assigns the key and the column is omitted from the INSERT |
 | `.required = true` | must be present and non-empty |
 | `.not_null = true` | same, spelled for rows rather than bodies |
 | `.unique = true` | declared in generated SQL; enforced by the database |
@@ -245,7 +249,7 @@ Qualifiers (all designated initialisers, so the compiler checks them):
 | `.trim = true` | strip surrounding whitespace before validation |
 | `.sensitive = true` | redacted by the logger |
 | `.no_json = true` | never serialised |
-| `.json_array = true` | a vector field serialises as an array of scalars |
+| `.json_array = true` | a Vec field stored as a JSON text column — an array of scalars on the wire and in SQL; without it a Vec is wire-only (documents/bodies), never a table column |
 | `.sql = "column"` | column name override |
 | `.def = "..."` | SQL default expression |
 | `.doc = "..."` | surfaced by `webc doctor` |
@@ -321,12 +325,25 @@ sending an insert at a table that does not exist. Without it, a computed row is 
 `WEBC_MODEL` that makes `webc check` report drift forever, or a hand-written `Vec` of a struct
 the JSON encoder cannot see.
 
+**A request body is the same shape.** A model that only ever parses a body — `SignupIn`,
+`LoginIn`, the two fields a form posts — is `WEBC_ROW`/`WEBC_MODEL_INTERNAL` too: it has no
+table, no migration, and the schema check skips it. `body_try(SignupIn, &in)` validates and
+parses exactly as a table model does; the difference is that nothing ever writes it. A plain
+`WEBC_MODEL` with no pk is what makes `webc check` demand a table that does not exist.
+
 **Two models and a key between them is a relation, and it is declared next to the fields it
 names** — `WEBC_MODEL_REF(Story, section, Section, slug)` and the reverse
 `WEBC_MODEL_MANY(Section, stories, Story, section)`. That declaration is the only place the
 foreign-key column is written; `prefetch` reads it, `ref()`/`refs()` read the links, and
 `db_save_all` fills the key. §9a2 and §9a3 are the whole story; the guide
 [The ORM](../website/src/content/guides/orm.md) is the walk through.
+
+**A one-to-one keyed by its own FK is a relation that is also a pk.** A profile table whose
+row *is* its user — `(user_id, i64, .pk = true, .references = "users(id)", .auto = false)` —
+is the app assigning the key, not the database: `.auto = false` keeps the column in the
+INSERT, so the row's identity is the relation and a second insert with the same id conflicts
+instead of quietly minting a rowid. Without it the database assigns the key and the
+one-to-one becomes a one-to-many nobody asked for.
 
 ---
 
@@ -1054,9 +1071,9 @@ for the statement that is a report, not for the tenth `select * where id = ?`.
 
 ```c
 WDB *db = db_open("sqlite:data/app.db");      // or postgres://…, mysql://…
-db_insert(db, Todo, &t);                       // INSERT with named params underneath
-                                             // (returns bool; db_insert_into(db, T_modelof(), &t, &id)
-                                             //  also reports the new key)
+db_insert(db, Todo, &t);                       // INSERT with named params underneath;
+                                             // returns bool and writes the new key back
+                                             // into t's pk field, as db_save does
 WRes r = db_exec(db, q("select * from todos where done = :d", .d = false));
 i64 n = row_i64(&r.rows[0], "id");
 str s = row_str(&r.rows[0], "title");
@@ -1073,9 +1090,12 @@ VecStory *top    = db_all_where(db, Story, "where views > ? order by views desc"
 - `:name` placeholders are rewritten to `?` (sqlite) or `$n` (postgres and MySQL); the same
   code runs on all three. The rewrite lexes: a colon inside a string literal, a quoted
   identifier or a comment is left alone, so `to_char(now(), 'HH24:MI:SS')` survives.
-- `db_insert(db, T, &t, &id)` reports the new key from every driver: sqlite from its rowid,
-  postgres because the statement asks with `returning`, MySQL from the OK packet — which is
-  the `returning` capability in §9a5, not three code paths in the app.
+- `db_insert(db, T, &t)` writes the new key back into the struct's pk field, exactly as
+  `db_save` does; the key comes from every driver — sqlite from its rowid, postgres because
+  the statement asks with `returning`, MySQL from the OK packet — which is the `returning`
+  capability in §9a5, not three code paths in the app. `db_insert_into(db, T_modelof(), &t,
+  &id)` is the raw form: it reports the key without writing it back, for a caller that wants
+  the key and nothing else.
 - `db_all(db, Model)` returns `Vec<Model> *`.
 - **A transaction belongs to a session, and a session to a request.** The first statement a
   request makes pins one connection for that task; every later statement — and any
@@ -1716,7 +1736,7 @@ Metrics: `webc_cache_hits_total`, `webc_cache_misses_total`, `webc_cache_stores_
 
 ## <a name="auth"></a>10. Auth
 
-Nine functions, one header, no session table.
+Ten functions, one header, no session table.
 
 ```c
 Text hash = auth_hash(password);                 // pbkdf2-sha256$210000$salt$hash
@@ -1725,6 +1745,7 @@ if (!auth_verify(stored, password)) return 401;  // constant-time, re-derives wi
 str  h2   = auth_hash_password(a, password_str); // the `str` flavour, into an arena
 str  h3   = auth_hash_password_iters(a, password_str, 600000);
 auth_set_session(&res, auth_secret(), account.id);   // signed cookie, one week
+auth_set_session_ttl(&res, auth_secret(), account.id, 30 * 86400); // …or a per-login life
 auth_clear_session(&res);                            // logout: expiring cookie
 i64  uid  = auth_require_session(req, auth_secret());  // 0 when absent, invalid, expired
 bool ok   = auth_get_session(req, auth_secret(), &uid); // the same, with the boolean
@@ -1737,10 +1758,20 @@ for code that already holds a pointer and a length. The stored value is self-des
 default — so a raised cost is a new hash and an old one still verifies.
 
 The cookie is `<uid>.<expiry>.<hmac>`, `HttpOnly; SameSite=Lax`, named by
-`WEBC_SESSION_COOKIE` (`"session"`), valid `WEBC_SESSION_TTL_S` (604800) seconds. Signed,
+`WEBC_SESSION_COOKIE` (`"session"`), valid for the effective TTL: `WEBC_SESSION_TTL`
+(seconds, read from config/env at boot) when it is set, `WEBC_SESSION_TTL_S` (604800)
+otherwise. `auth_set_session_ttl(&res, secret, uid, ttl_s)` signs a per-login lifetime —
+"remember me" is a call, not a config. Signed,
 not encrypted: the id and the expiry are readable and cannot be changed without breaking
 the HMAC, which is what makes a session table unnecessary. A deleted account is a lookup
 that returns nothing, so a handler that uses the id also checks the row.
+
+**What is in scope, and what an app brings itself.** The framework's crypto is SHA-256,
+HMAC and PBKDF2 (`<webc/crypto.h>` over `core.h`), and it exists for exactly two jobs: the
+postgres driver speaks SCRAM-SHA-256 itself (SPEC §6.5: no libpq), and cookie signing needs
+a MAC. That is the whole shelf. An app that needs keccak256, secp256k1 or base58check — a
+chain rail — brings those itself, and the honest note is that the first app to do so will
+discover how much C that is.
 
 `auth_secret()` resolves once per process, first match wins: `auth_secret_set(value)` (what
 a test pins), `WEBC_SECRET`, the dev loop's `data/.webc-secret` file, then a random
@@ -2915,7 +2946,8 @@ id, so a deploy is a new cache and a rollback is an old one.
 **What the shelf must never contain:** a CSS framework, a bundler or a generator, an ORM,
 a timezone database, image processing, a design system, a second router / state / fetch, or
 a module that needs a bridge verb. Those are all either opinions an app should hold itself,
-or the core's job.
+or the core's job. And in `re`: no lookahead, no lookbehind, no backreferences — by design,
+not by oversight; `re_compile` rejects them with a message naming the feature.
 
 ### 12j. Live bindings: a node that updates itself
 
@@ -3246,6 +3278,13 @@ only readable when it serialises as data — `JSON.stringify` of a `Response` or
 lifetime two sides have to agree about. When a call resolves with data, put the one line
 that unwraps it where JavaScript is written (`window.api = { get: async (u) => (await
 fetch(u)).json() }`).
+
+**The boundary is the design.** `js()` is a path-call into `globalThis` — a named function
+or property — not an evaluator: there is no way to run arbitrary JavaScript from C, and
+that is the point. When a path does not resolve, the runtime answers `no such path: …`,
+and the answer is one of the sanctioned alternatives: the DOM/host APIs (§13d — the verbs
+are declarations, not shims), or, for behaviour that is genuinely client-only — an age
+gate, a dismissed banner — a cookie plus a form POST, which works with JavaScript off.
 
 **Promises are callbacks**, not an event loop and not `await` in C:
 

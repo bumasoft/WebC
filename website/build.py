@@ -197,7 +197,7 @@ def build_pages():
          "PBKDF2, a signed cookie, one guard call — and no session table."),
         ("signals", "Signals and the DOM", "`state`, memos, effects, and a view that is C."),
         ("components", "Parts and components", "Typed view functions, and the call site that owns its own state."),
-        ("stdlib", "The standard library", "Twenty-one opt-in modules, and the cost of asking for one."),
+        ("stdlib", "The standard library", "Twenty-two opt-in modules, and the cost of asking for one."),
         ("data", "Redis and the query cache", "Caching result sets by generation, and the room around them."),
         ("live", "Real-time: SSE and live rooms", "Whole documents, coalesced, with a dead tab costing nothing."),
         ("testing", "Testing", "`webc test`, requests in-process, and assertions about structure."),
@@ -212,6 +212,9 @@ def build_pages():
         ("rosetta", "Coming from React, Solid and Next",
          "The dictionary: the name you know, the WebC spelling, and the difference "
          "underneath — useState to state_own, Server Components to the shared file set."),
+        ("reactive-ports", "Porting a reactive frontend",
+         "The mapping table: signals, SSE, optimistic UI, drawers and gates — each reactive "
+         "pattern and its sanctioned WebC shape."),
         ("deploy", "Deploying", "One binary, one directory, one manifest; and what the size gate says."),
     ]
     for slug, title, desc in guides:

@@ -7,8 +7,8 @@ generated and never edited.
 ## What is in this file
 - line 8: guide `website/src/content/guides/models.md`
 - line 326: guide `website/src/content/guides/orm.md`
-- line 704: `docs/reference.md` — 4. Models
-- line 905: `docs/reference.md` — 9. Database
+- line 766: `docs/reference.md` — 4. Models
+- line 984: `docs/reference.md` — 9. Database
 
 ---
 
@@ -670,7 +670,69 @@ same in the other direction, children first, because an app's migration may not 
 
 - **No `group by`.** "Per kind, how many and how much" is a filtered read plus a sum in C, or an
   aggregate per group in the app. Adding the verb is the fix; a hand-written join in one handler is
-  not.
+  not. A `db_group_sum` helper is deferred with a trigger — an app that needs it twice — in
+  [the decision record](../project/decisions.html) (D12).
+
+### The workaround, worked
+
+The clone's actual two queries — spend per model, revenue per day — are the same shape: one read, a
+linear scan that accumulates. The keys are small (models, days), so the scan is the cheap part and
+the fixed query count is the point:
+
+```c
+// src/reports.c — spend per model, and revenue per day: the workaround, end to end
+#include <webc/server.h>
+
+WEBC_MODEL(Purchase, (id, i64, .pk = true),
+                     (model, Text, .required = true),
+                     (cents, i64),
+                     (bought_at, i64))
+Vec(Purchase)
+
+typedef struct { str model; i64 cents; } ModelTotal;
+
+typedef struct { i64 day; i64 cents; } DayTotal;
+
+static i32 add_total(ModelTotal *t, i32 n, str model, i64 cents) {
+  for (i32 i = 0; i < n; i++)
+    if (str_eq(t[i].model, model)) { t[i].cents += cents; return n; }
+  t[n] = (ModelTotal){ .model = model, .cents = cents };
+  return n + 1;
+}
+
+static i32 add_day(DayTotal *t, i32 n, i64 day, i64 cents) {
+  for (i32 i = 0; i < n; i++)
+    if (t[i].day == day) { t[i].cents += cents; return n; }
+  t[n] = (DayTotal){ .day = day, .cents = cents };
+  return n + 1;
+}
+
+i32 spend_per_model(ModelTotal *out, i32 cap) {
+  VecPurchase *rows = db_all(Purchase);
+  i32 n = 0;
+  for (i32 i = 0; i < vlen(rows); i++) {
+    Purchase *p = &vat(rows, i);
+    if (n == cap) break;
+    n = add_total(out, n, str_from(p->model), p->cents);
+  }
+  return n;
+}
+
+i32 revenue_per_day(DayTotal *out, i32 cap) {
+  VecPurchase *rows = db_all(Purchase);
+  i32 n = 0;
+  for (i32 i = 0; i < vlen(rows); i++) {
+    Purchase *p = &vat(rows, i);
+    if (n == cap) break;
+    n = add_day(out, n, p->bought_at / 86400000, p->cents);  // UTC days
+  }
+  return n;
+}
+```
+
+One statement per report, whatever the row count — the property `db_statement_count()` holds you to
+below. When a third app asks for the same aggregate, the deferred helper (D12) is the fix; until
+then this is the shape, and it is a small one.
 - **No lazy loading.** Nothing fetches on read. A view that needs rows gets them from a handler that
   prefetched them, which is the property that keeps a page's query count fixed.
 - **No unit of work.** A save is a statement; a tree of saves is `db_save_all` inside `tx_scope`
@@ -732,11 +794,15 @@ model_validate(Todo_modelof(), &t, &errs);
 db_insert(db, Todo, &t);
 ```
 
+`db_insert` writes the new key back into the struct's pk field, exactly as `db_save` does —
+a successful insert leaves `t.id` holding the row's key, not zero.
+
 Qualifiers (all designated initialisers, so the compiler checks them):
 
 | qualifier | meaning |
 |---|---|
 | `.pk = true` | primary key; an integer pk is assigned by the database |
+| `.auto = false` | an integer pk the app assigns; use for a relation-as-pk (one-to-one keyed by its FK). Without it the database assigns the key and the column is omitted from the INSERT |
 | `.required = true` | must be present and non-empty |
 | `.not_null = true` | same, spelled for rows rather than bodies |
 | `.unique = true` | declared in generated SQL; enforced by the database |
@@ -746,7 +812,7 @@ Qualifiers (all designated initialisers, so the compiler checks them):
 | `.trim = true` | strip surrounding whitespace before validation |
 | `.sensitive = true` | redacted by the logger |
 | `.no_json = true` | never serialised |
-| `.json_array = true` | a vector field serialises as an array of scalars |
+| `.json_array = true` | a Vec field stored as a JSON text column — an array of scalars on the wire and in SQL; without it a Vec is wire-only (documents/bodies), never a table column |
 | `.sql = "column"` | column name override |
 | `.def = "..."` | SQL default expression |
 | `.doc = "..."` | surfaced by `webc doctor` |
@@ -822,12 +888,25 @@ sending an insert at a table that does not exist. Without it, a computed row is 
 `WEBC_MODEL` that makes `webc check` report drift forever, or a hand-written `Vec` of a struct
 the JSON encoder cannot see.
 
+**A request body is the same shape.** A model that only ever parses a body — `SignupIn`,
+`LoginIn`, the two fields a form posts — is `WEBC_ROW`/`WEBC_MODEL_INTERNAL` too: it has no
+table, no migration, and the schema check skips it. `body_try(SignupIn, &in)` validates and
+parses exactly as a table model does; the difference is that nothing ever writes it. A plain
+`WEBC_MODEL` with no pk is what makes `webc check` demand a table that does not exist.
+
 **Two models and a key between them is a relation, and it is declared next to the fields it
 names** — `WEBC_MODEL_REF(Story, section, Section, slug)` and the reverse
 `WEBC_MODEL_MANY(Section, stories, Story, section)`. That declaration is the only place the
 foreign-key column is written; `prefetch` reads it, `ref()`/`refs()` read the links, and
 `db_save_all` fills the key. §9a2 and §9a3 are the whole story; the guide
 [The ORM](../website/src/content/guides/orm.md) is the walk through.
+
+**A one-to-one keyed by its own FK is a relation that is also a pk.** A profile table whose
+row *is* its user — `(user_id, i64, .pk = true, .references = "users(id)", .auto = false)` —
+is the app assigning the key, not the database: `.auto = false` keeps the column in the
+INSERT, so the row's identity is the relation and a second insert with the same id conflicts
+instead of quietly minting a rowid. Without it the database assigns the key and the
+one-to-one becomes a one-to-many nobody asked for.
 
 ---
 
@@ -920,9 +999,9 @@ for the statement that is a report, not for the tenth `select * where id = ?`.
 
 ```c
 WDB *db = db_open("sqlite:data/app.db");      // or postgres://…, mysql://…
-db_insert(db, Todo, &t);                       // INSERT with named params underneath
-                                             // (returns bool; db_insert_into(db, T_modelof(), &t, &id)
-                                             //  also reports the new key)
+db_insert(db, Todo, &t);                       // INSERT with named params underneath;
+                                             // returns bool and writes the new key back
+                                             // into t's pk field, as db_save does
 WRes r = db_exec(db, q("select * from todos where done = :d", .d = false));
 i64 n = row_i64(&r.rows[0], "id");
 str s = row_str(&r.rows[0], "title");
@@ -939,9 +1018,12 @@ VecStory *top    = db_all_where(db, Story, "where views > ? order by views desc"
 - `:name` placeholders are rewritten to `?` (sqlite) or `$n` (postgres and MySQL); the same
   code runs on all three. The rewrite lexes: a colon inside a string literal, a quoted
   identifier or a comment is left alone, so `to_char(now(), 'HH24:MI:SS')` survives.
-- `db_insert(db, T, &t, &id)` reports the new key from every driver: sqlite from its rowid,
-  postgres because the statement asks with `returning`, MySQL from the OK packet — which is
-  the `returning` capability in §9a5, not three code paths in the app.
+- `db_insert(db, T, &t)` writes the new key back into the struct's pk field, exactly as
+  `db_save` does; the key comes from every driver — sqlite from its rowid, postgres because
+  the statement asks with `returning`, MySQL from the OK packet — which is the `returning`
+  capability in §9a5, not three code paths in the app. `db_insert_into(db, T_modelof(), &t,
+  &id)` is the raw form: it reports the key without writing it back, for a caller that wants
+  the key and nothing else.
 - `db_all(db, Model)` returns `Vec<Model> *`.
 - **A transaction belongs to a session, and a session to a request.** The first statement a
   request makes pins one connection for that task; every later statement — and any

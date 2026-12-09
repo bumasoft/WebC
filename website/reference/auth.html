@@ -105,6 +105,7 @@
 <li><a href="../guides/agents.html">Agentic coding</a></li>
 <li><a href="../guides/api.html">The API boundary</a></li>
 <li><a href="../guides/rosetta.html">Coming from React, Solid and Next</a></li>
+<li><a href="../guides/reactive-ports.html">Porting a reactive frontend</a></li>
 <li><a href="../guides/deploy.html">Deploying</a></li>
 </ul></div>
 <div class="sidenav__group">
@@ -165,18 +166,20 @@
     <div class="crumbs"><a href="../docs/index.html">Docs</a><span class="crumbs__sep">/</span><a href="../reference/index.html">Reference</a><span class="crumbs__sep">/</span><span class="crumbs__here">10. Auth</span></div>
     <article class="article">
       <h1 id="top">10. Auth</h1>
-<p class="page-kicker" id="auth">Reference · <code>docs/reference.md</code></p><p>Nine functions, one header, no session table.</p>
+<p class="page-kicker" id="auth">Reference · <code>docs/reference.md</code></p><p>Ten functions, one header, no session table.</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">Text hash = auth_hash(password);                 // pbkdf2-sha256$210000$salt$hash
 if (!auth_verify(stored, password)) return 401;  // constant-time, re-derives with the
                                                  // iteration count in `stored`
 str  h2   = auth_hash_password(a, password_str); // the `str` flavour, into an arena
 str  h3   = auth_hash_password_iters(a, password_str, 600000);
 auth_set_session(&amp;res, auth_secret(), account.id);   // signed cookie, one week
+auth_set_session_ttl(&amp;res, auth_secret(), account.id, 30 * 86400); // …or a per-login life
 auth_clear_session(&amp;res);                            // logout: expiring cookie
 i64  uid  = auth_require_session(req, auth_secret());  // 0 when absent, invalid, expired
 bool ok   = auth_get_session(req, auth_secret(), &amp;uid); // the same, with the boolean</code></pre></div>
 <p>Two flavours on purpose: a model field and a form value are <code>Text</code> (<code>const char *</code>), so <code>auth_hash</code>/<code>auth_verify</code> are what an app calls; <code>auth_hash_password</code>/<code>_iters</code> take a <code>str</code> for code that already holds a pointer and a length. The stored value is self-describing — <code>pbkdf2-sha256$&lt;iters&gt;$&lt;salt-b64&gt;$&lt;hash-b64&gt;</code>, 16-byte salt, 210 000 iterations by default — so a raised cost is a new hash and an old one still verifies.</p>
-<p>The cookie is <code>&lt;uid&gt;.&lt;expiry&gt;.&lt;hmac&gt;</code>, <code>HttpOnly; SameSite=Lax</code>, named by <code>WEBC_SESSION_COOKIE</code> (<code>&quot;session&quot;</code>), valid <code>WEBC_SESSION_TTL_S</code> (604800) seconds. Signed, not encrypted: the id and the expiry are readable and cannot be changed without breaking the HMAC, which is what makes a session table unnecessary. A deleted account is a lookup that returns nothing, so a handler that uses the id also checks the row.</p>
+<p>The cookie is <code>&lt;uid&gt;.&lt;expiry&gt;.&lt;hmac&gt;</code>, <code>HttpOnly; SameSite=Lax</code>, named by <code>WEBC_SESSION_COOKIE</code> (<code>&quot;session&quot;</code>), valid for the effective TTL: <code>WEBC_SESSION_TTL</code> (seconds, read from config/env at boot) when it is set, <code>WEBC_SESSION_TTL_S</code> (604800) otherwise. <code>auth_set_session_ttl(&amp;res, secret, uid, ttl_s)</code> signs a per-login lifetime — &quot;remember me&quot; is a call, not a config. Signed, not encrypted: the id and the expiry are readable and cannot be changed without breaking the HMAC, which is what makes a session table unnecessary. A deleted account is a lookup that returns nothing, so a handler that uses the id also checks the row.</p>
+<p><strong>What is in scope, and what an app brings itself.</strong> The framework's crypto is SHA-256, HMAC and PBKDF2 (<code>&lt;webc/crypto.h&gt;</code> over <code>core.h</code>), and it exists for exactly two jobs: the postgres driver speaks SCRAM-SHA-256 itself (SPEC §6.5: no libpq), and cookie signing needs a MAC. That is the whole shelf. An app that needs keccak256, secp256k1 or base58check — a chain rail — brings those itself, and the honest note is that the first app to do so will discover how much C that is.</p>
 <p><code>auth_secret()</code> resolves once per process, first match wins: <code>auth_secret_set(value)</code> (what a test pins), <code>WEBC_SECRET</code>, the dev loop's <code>data/.webc-secret</code> file, then a random per-process secret <strong>with a <code>LOG_WARN</code> that sessions will not survive a restart</strong>. <code>auth_secret_set</code> is also the only way to make cookies from two processes agree.</p>
 <p><code>data/.webc-secret</code> is dev-only state: the dev loop writes it on first boot and every restart reuses it, so a session signed before a restart is still accepted after one. It is not a production secret — ship <code>WEBC_SECRET</code> instead — and it is not disposable state either: deleting it mid-project silently rotates every dev session.</p>
 <p><code>examples/accounts</code> is the worked app (signup, login, logout, a guarded page, and a test suite that mints the cookie and sends it back); the guide is <a href="../guides/auth.html">the accounts guide</a>.</p>

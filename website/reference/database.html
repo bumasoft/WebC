@@ -105,6 +105,7 @@
 <li><a href="../guides/agents.html">Agentic coding</a></li>
 <li><a href="../guides/api.html">The API boundary</a></li>
 <li><a href="../guides/rosetta.html">Coming from React, Solid and Next</a></li>
+<li><a href="../guides/reactive-ports.html">Porting a reactive frontend</a></li>
 <li><a href="../guides/deploy.html">Deploying</a></li>
 </ul></div>
 <div class="sidenav__group">
@@ -167,16 +168,16 @@
       <h1 id="top">9. Database</h1>
 <p class="page-kicker" id="database">Reference · <code>docs/reference.md</code></p><p>Three drivers open from one URL — sqlite (a path), postgres, and MySQL/MariaDB (§9a5). Handles below are <code>WDB *</code>; the statements are the raw layer. <strong>The ORM is §9a to §9a4</strong> and it is what an app should be written in: a typed filter, one row, a relation, a page, a tree of rows. Raw SQL is for the statement that is a report, not for the tenth <code>select * where id = ?</code>.</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">WDB *db = db_open(&quot;sqlite:data/app.db&quot;);      // or postgres://…, mysql://…
-db_insert(db, Todo, &amp;t);                       // INSERT with named params underneath
-                                             // (returns bool; db_insert_into(db, T_modelof(), &amp;t, &amp;id)
-                                             //  also reports the new key)
+db_insert(db, Todo, &amp;t);                       // INSERT with named params underneath;
+                                             // returns bool and writes the new key back
+                                             // into t's pk field, as db_save does
 WRes r = db_exec(db, q(&quot;select * from todos where done = :d&quot;, .d = false));
 i64 n = row_i64(&amp;r.rows[0], &quot;id&quot;);
 str s = row_str(&amp;r.rows[0], &quot;title&quot;);</code></pre></div>
 <p>Lists come back in the order you ask for — <code>db_all()</code> has no opinion of its own, which made a front page look right on sqlite and wrong somewhere else:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">VecStory *latest = db_all_ordered(db, Story, &quot;published desc&quot;);
 VecStory *top    = db_all_where(db, Story, &quot;where views &gt; ? order by views desc&quot;, qy);</code></pre></div>
-<ul><li><code>:name</code> placeholders are rewritten to <code>?</code> (sqlite) or <code>$n</code> (postgres and MySQL); the same<p>code runs on all three. The rewrite lexes: a colon inside a string literal, a quoted identifier or a comment is left alone, so <code>to_char(now(), 'HH24:MI:SS')</code> survives.</p></li><li><code>db_insert(db, T, &amp;t, &amp;id)</code> reports the new key from every driver: sqlite from its rowid,<p>postgres because the statement asks with <code>returning</code>, MySQL from the OK packet — which is the <code>returning</code> capability in §9a5, not three code paths in the app.</p></li><li><code>db_all(db, Model)</code> returns <code>Vec&lt;Model&gt; *</code>.</li><li><strong>A transaction belongs to a session, and a session to a request.</strong> The first statement a<p>request makes pins one connection for that task; every later statement — and any transaction — runs on it, and the connection goes back to the pool when the request ends, even if the handler panicked. Two requests can therefore never sit inside each other's <code>BEGIN</code>/<code>COMMIT</code>: when they can, a <code>rollback</code> undoes another request's committed insert.</p></li></ul>
+<ul><li><code>:name</code> placeholders are rewritten to <code>?</code> (sqlite) or <code>$n</code> (postgres and MySQL); the same<p>code runs on all three. The rewrite lexes: a colon inside a string literal, a quoted identifier or a comment is left alone, so <code>to_char(now(), 'HH24:MI:SS')</code> survives.</p></li><li><code>db_insert(db, T, &amp;t)</code> writes the new key back into the struct's pk field, exactly as<p><code>db_save</code> does; the key comes from every driver — sqlite from its rowid, postgres because the statement asks with <code>returning</code>, MySQL from the OK packet — which is the <code>returning</code> capability in §9a5, not three code paths in the app. <code>db_insert_into(db, T_modelof(), &amp;t, &amp;id)</code> is the raw form: it reports the key without writing it back, for a caller that wants the key and nothing else.</p></li><li><code>db_all(db, Model)</code> returns <code>Vec&lt;Model&gt; *</code>.</li><li><strong>A transaction belongs to a session, and a session to a request.</strong> The first statement a<p>request makes pins one connection for that task; every later statement — and any transaction — runs on it, and the connection goes back to the pool when the request ends, even if the handler panicked. Two requests can therefore never sit inside each other's <code>BEGIN</code>/<code>COMMIT</code>: when they can, a <code>rollback</code> undoes another request's committed insert.</p></li></ul>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">tx_scope(db) {                       // BEGIN on this request's own connection
   db_save(Order, &amp;o);
   if (!charge(o.id)) tx_commit_here();   // …or let the scope roll back

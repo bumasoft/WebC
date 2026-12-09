@@ -337,7 +337,69 @@ same in the other direction, children first, because an app's migration may not 
 
 - **No `group by`.** "Per kind, how many and how much" is a filtered read plus a sum in C, or an
   aggregate per group in the app. Adding the verb is the fix; a hand-written join in one handler is
-  not.
+  not. A `db_group_sum` helper is deferred with a trigger — an app that needs it twice — in
+  [the decision record](../project/decisions.html) (D12).
+
+### The workaround, worked
+
+The clone's actual two queries — spend per model, revenue per day — are the same shape: one read, a
+linear scan that accumulates. The keys are small (models, days), so the scan is the cheap part and
+the fixed query count is the point:
+
+```c
+// src/reports.c — spend per model, and revenue per day: the workaround, end to end
+#include <webc/server.h>
+
+WEBC_MODEL(Purchase, (id, i64, .pk = true),
+                     (model, Text, .required = true),
+                     (cents, i64),
+                     (bought_at, i64))
+Vec(Purchase)
+
+typedef struct { str model; i64 cents; } ModelTotal;
+
+typedef struct { i64 day; i64 cents; } DayTotal;
+
+static i32 add_total(ModelTotal *t, i32 n, str model, i64 cents) {
+  for (i32 i = 0; i < n; i++)
+    if (str_eq(t[i].model, model)) { t[i].cents += cents; return n; }
+  t[n] = (ModelTotal){ .model = model, .cents = cents };
+  return n + 1;
+}
+
+static i32 add_day(DayTotal *t, i32 n, i64 day, i64 cents) {
+  for (i32 i = 0; i < n; i++)
+    if (t[i].day == day) { t[i].cents += cents; return n; }
+  t[n] = (DayTotal){ .day = day, .cents = cents };
+  return n + 1;
+}
+
+i32 spend_per_model(ModelTotal *out, i32 cap) {
+  VecPurchase *rows = db_all(Purchase);
+  i32 n = 0;
+  for (i32 i = 0; i < vlen(rows); i++) {
+    Purchase *p = &vat(rows, i);
+    if (n == cap) break;
+    n = add_total(out, n, str_from(p->model), p->cents);
+  }
+  return n;
+}
+
+i32 revenue_per_day(DayTotal *out, i32 cap) {
+  VecPurchase *rows = db_all(Purchase);
+  i32 n = 0;
+  for (i32 i = 0; i < vlen(rows); i++) {
+    Purchase *p = &vat(rows, i);
+    if (n == cap) break;
+    n = add_day(out, n, p->bought_at / 86400000, p->cents);  // UTC days
+  }
+  return n;
+}
+```
+
+One statement per report, whatever the row count — the property `db_statement_count()` holds you to
+below. When a third app asks for the same aggregate, the deferred helper (D12) is the fix; until
+then this is the shape, and it is a small one.
 - **No lazy loading.** Nothing fetches on read. A view that needs rows gets them from a handler that
   prefetched them, which is the property that keeps a page's query count fixed.
 - **No unit of work.** A save is a statement; a tree of saves is `db_save_all` inside `tx_scope`

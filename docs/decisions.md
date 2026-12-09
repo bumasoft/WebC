@@ -128,3 +128,61 @@ and prints the version it documents before deploying.
 
 The cost is one more workflow and the fact that the deployed site is a Pages artifact rather than a
 branch checkout. The benefit is that `website/` keeps its name and CI keeps its hold on it.
+
+## D9 — `fmt()` returns `str` in the next major
+
+`fmt()` returns `const char *` while the APIs around it take `str`, so the common mistake — assigning a
+`fmt()` result into a `str` field — compiles with `.n = 0` and fails at runtime instead of at the call
+site. The fix is staged rather than silent: `fmt` is now marked
+`__attribute__((deprecated("use fmt_s: it returns str")))`, so the mistake is loud where it is made,
+and in the next major `fmt()` returns `str` — the same arena lifetime, the same semantics as `fmt_s` —
+with `fmt_s` becoming the alias. Existing apps get one minor of warnings before the return type moves;
+nothing breaks without having been told.
+
+## D10 — `str` is the canonical string type for every public API
+
+The public headers disagree with themselves: `for_each` yields pointers while `push`/`str_eq` expect
+values, `live_connect` takes `const char *` while `webc_post` takes `str`. Each mismatch costs a
+compile-fix cycle, and the inventory of them is the argument for a rule rather than a patch list.
+
+The rule: **`str` is the canonical string type for every public API.** Containers yield what their
+iteration needs, but every value-taking helper has a pointer-friendly sibling — a `*_p` suffix —
+where the mismatch actually occurs. The inventoried signatures are unified behind deprecation shims
+(`__attribute__((deprecated))` wrappers keeping the old spelling) in the next minor, and the shims are
+removed in the next major. The cost is a generation of dual spellings; the benefit is that the next
+mismatch has a rule to be measured against.
+
+## D11 — `shared.h` and `http.h`: decision pending, options recorded
+
+The view half (`shared.h`) cannot see `cookie()` and the other request accessors, because it does not
+include `http.h` — and a compile error is not a hint. There is no include cycle: `http.h` does not
+include `shared.h`. Two options are on the table, and the choice is deferred until build time is
+measured across `examples/`:
+
+1. include `<webc/http.h>` from `include/webc/shared.h` — the smallest change, at the cost of the
+   include weight every view half pays;
+2. split the request accessors — `req_cookie`, `webc_req_current`, the `cookie()` macro — into a
+   small `webc/req.h` that both headers include, keeping the view half's include list honest.
+
+Whichever lands, `shared.h`'s header comment states what the view half can see, so the next person
+does not have to discover it by a compile error. This entry is the record of the options; the
+implementation engineer's measurement decides, and the decision gets written here.
+
+## D12 — `db_group_sum` is deferred, with a trigger
+
+The ORM has no `group by`, and the documented workaround — a filtered read plus a sum in C — is
+acceptable at MVP scale; the report that raised it agreed. A `db_group_sum(db, T, group_field,
+sum_field)` helper is therefore **deferred, not refused**, with the trigger written down: an app that
+needs it twice. Until then the workaround is the answer, and the worked example (spend per model,
+revenue per day) lives in the ORM guide.
+
+## D13 — `-Wmissing-field-initializers`: outcome pending
+
+A `const char *` assigned into a `str` field compiles with `.n = 0` and no diagnostic — the silent
+half of the friction that made every posting fail validation as `WC_POST_INVALID`. The plan is two
+layers: a lint rule that flags the shape (a designated initialiser assigning a bare identifier or
+string-literal macro to a `str` field without a sibling `.n`), and — pending measurement —
+`webc build` adding `-Wmissing-field-initializers` for first-party app sources only, with framework
+headers compiled `-isystem` so their partial designated initialisers stay quiet. The compiler layer
+ships only if the noise across `examples/` is acceptable; if it is not, the lint rule stands alone
+and this entry records that. The measurement decides, and the outcome gets written here.

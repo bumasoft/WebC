@@ -1652,7 +1652,8 @@ id, so a deploy is a new cache and a rollback is an old one.
 **What the shelf must never contain:** a CSS framework, a bundler or a generator, an ORM,
 a timezone database, image processing, a design system, a second router / state / fetch, or
 a module that needs a bridge verb. Those are all either opinions an app should hold itself,
-or the core's job.
+or the core's job. And in `re`: no lookahead, no lookbehind, no backreferences — by design,
+not by oversight; `re_compile` rejects them with a message naming the feature.
 
 
 §11a's rule — a render follows every action — is the right default because it cannot be
