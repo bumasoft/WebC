@@ -55,6 +55,10 @@ static inline bool werrs_ok(const WErrs *e) { return e->n == 0; }
 // `.no_form` keeps a server-managed field (created_at, owner_id) out of every form the
 // model draws: it is still validated, still in JSON and SQL — it is simply not the
 // reader's to set. A field the server sets is `.no_form`, not a second model.
+//
+// `.no_auto` is for an integer pk the app assigns — a relation-as-pk, a one-to-one keyed
+// by its own FK. Without it the database assigns the key and the column is left out of
+// the INSERT entirely, which on that shape is a rowid where a user id belongs.
 #define WC_FIELD_I(id, FT, ...)                                                \
   static_assert(WC_KIND_##FT == WK_STR || WC_KIND_##FT == WK_TEXT ||          \
                     (WC_QUAL(__VA_ARGS__).min == 0 && WC_QUAL(__VA_ARGS__).max == 0), \
@@ -67,6 +71,10 @@ static inline bool werrs_ok(const WErrs *e) { return e->n == 0; }
                        "absent cannot also be mandatory"); \
   static_assert(!WC_QUAL(__VA_ARGS__).null || !WC_QUAL(__VA_ARGS__).pk,       \
                 #id ": a primary key is never NULL");                          \
+  static_assert(!WC_QUAL(__VA_ARGS__).no_auto ||                              \
+                    (WC_KIND_IS_INT(WC_KIND_##FT) && WC_QUAL(__VA_ARGS__).pk), \
+                #id ": .no_auto is for an integer primary key the app assigns — " \
+                       "on any other field it says nothing and is ignored");   \
   WC_m->fields[WC_m->n++] = (WField){                                          \
       .name = #id,                                                             \
       .kind = (u8)WC_KIND_##FT,                                                \

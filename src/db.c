@@ -1180,9 +1180,123 @@ bool db_rollback(WDB *db) {
 
 // ---------------------------------------------------------------- model SQL
 
-// An integer primary key is the database's to assign.
+// An integer primary key is the database's to assign — unless the model says the app
+// assigns it (`.no_auto`), which is the shape a one-to-one keyed by its own FK needs:
+// there, a rowid the database invents is a user id that belongs to nobody.
 static bool field_is_auto(const WField *f) {
-  return f->q.pk && (f->kind == WK_I64 || f->kind == WK_I32 || f->kind == WK_U64);
+  return f->q.pk && WC_KIND_IS_INT(f->kind) && !f->q.no_auto;
+}
+
+// ---------------------------------------------------------------- vec columns
+//
+// A Vec field declared `.json_array` is a column of JSON text: the same array spelling
+// `model_to_json` puts on the wire, so a column and a document read alike. Without the
+// qualifier a Vec is wire-only (a document's body, a page's list) and has no column —
+// which `model_register` says out loud at boot instead of binding NULL in silence.
+
+static void jw_vec_elem(JsonWriter *w, u8 kind, const void *p) {
+  switch ((WKind)kind) {
+  case WK_I8:  jw_i64(w, *(const i8 *)p); break;
+  case WK_I16: jw_i64(w, *(const i16 *)p); break;
+  case WK_I32: jw_i64(w, *(const i32 *)p); break;
+  case WK_I64: jw_i64(w, *(const i64 *)p); break;
+  case WK_U8:  jw_u64(w, *(const u8 *)p); break;
+  case WK_U16: jw_u64(w, *(const u16 *)p); break;
+  case WK_U32: jw_u64(w, *(const u32 *)p); break;
+  case WK_U64: jw_u64(w, *(const u64 *)p); break;
+  case WK_F32: jw_f64(w, (f64) *(const f32 *)p); break;
+  case WK_F64: jw_f64(w, *(const f64 *)p); break;
+  case WK_BOOL: jw_bool(w, *(const bool *)p); break;
+  case WK_STR: {
+    const str *s = p;
+    jw_str(w, s->p ? *s : (str){"", 0});
+    break;
+  }
+  case WK_TEXT: {
+    const char *s = *(const char *const *)p;
+    jw_str(w, s ? (str){s, strlen(s)} : (str){"", 0});
+    break;
+  }
+  default:
+    jw_null(w);
+    break;
+  }
+}
+
+// The column text for a vector: `[]` for an empty one, which is what a NOT NULL column
+// wants and what reads back as an empty vector.
+static str vec_to_json(Arena *a, const WVecDesc *d, const void *vec) {
+  JsonWriter w;
+  jw_init(&w, a, 128);
+  jw_arr_begin(&w);
+  i32 n = wvec_len(d, vec);
+  for (i32 k = 0; k < n; k++) jw_vec_elem(&w, d->elem_kind, wvec_at(d, vec, k));
+  jw_arr_end(&w);
+  return jw_finish(&w);
+}
+
+// The way back: a JSON array into the vector. NULL, an empty column and text that is not
+// an array all read as an empty vector — a column that was written before this existed
+// holds NULL, and a read that panicked on it would be a worse bug than the one fixed.
+static void vec_from_json(Arena *a, const WVecDesc *d, void *vec, str text) {
+  char **at = (char **)((char *)vec + d->off_at);
+  i32 *n = (i32 *)((char *)vec + d->off_n);
+  i32 *cap = (i32 *)((char *)vec + d->off_cap);
+  *at = nullptr;
+  *n = 0;
+  *cap = 0;
+  if (!text.p || !text.n) return;
+  JParse p = json_parse(a, text);
+  if (!p.ok || !p.v || p.v->kind != J_ARR) return;
+  for (i32 k = 0; k < p.v->n; k++) {
+    JVal *e = p.v->items[k];
+    // The element is written through a pointer of its own width, never by copying an
+    // i64/f64 into a slot that may be narrower: a `Vec<f32>` column would otherwise
+    // write four bytes past the element.
+    char *slot = arena_alloc(a, d->elem_size);
+    memset(slot, 0, d->elem_size);
+    switch ((WKind)d->elem_kind) {
+    case WK_I8: case WK_I16: case WK_I32: case WK_I64:
+    case WK_U8: case WK_U16: case WK_U32: case WK_U64: {
+      i64 x = 0;
+      if (!json_as_i64(e, &x)) break;
+      switch ((WKind)d->elem_kind) {
+      case WK_I8:  *(i8 *)slot = (i8)x; break;
+      case WK_I16: *(i16 *)slot = (i16)x; break;
+      case WK_I32: *(i32 *)slot = (i32)x; break;
+      case WK_I64: *(i64 *)slot = x; break;
+      case WK_U8:  *(u8 *)slot = (u8)x; break;
+      case WK_U16: *(u16 *)slot = (u16)x; break;
+      case WK_U32: *(u32 *)slot = (u32)x; break;
+      default:     *(u64 *)slot = (u64)x; break;
+      }
+      break;
+    }
+    case WK_F32: case WK_F64: {
+      f64 x = 0;
+      if (!json_as_f64(e, &x)) break;
+      if (d->elem_kind == WK_F32) *(f32 *)slot = (f32)x;
+      else *(f64 *)slot = x;
+      break;
+    }
+    case WK_BOOL: {
+      bool b = false;
+      if (json_as_bool(e, &b)) *(bool *)slot = b;
+      break;
+    }
+    case WK_STR:
+      // copied, not aliased: the parser points a string at the text it parsed, and that
+      // text is the row's own column value — which wres_free() takes back a moment later.
+      *(str *)slot = str_dup(a, json_as_str(e));
+      break;
+    case WK_TEXT:
+      *(const char **)slot = str_cdup(a, json_as_str(e));
+      break;
+    default:
+      break;
+    }
+    wvec_push_raw(a, d, vec, slot);
+  }
 }
 
 static void bind_field(WQuery *qy, const WField *f, const void *obj) {
@@ -1226,8 +1340,16 @@ static void bind_field(WQuery *qy, const WField *f, const void *obj) {
     q_bytes(qy, name, b);
     break;
   }
+  case WK_VEC:
+    // `.json_array`: the vector as a JSON array in a text column. Any other Vec is
+    // wire-only, and the boot warning in model_register() is what says so.
+    if (f->q.json_array && f->vec && wc_vec_elem_is_scalar(f->vec->elem_kind))
+      q_str(qy, name, vec_to_json(qy->arena, f->vec, (const char *)obj + f->off));
+    else
+      q_null(qy, name);
+    break;
   default:
-    // nested models and vectors have no scalar binding; a model that reaches
+    // nested models have no scalar binding; a model that reaches
     // here should have marked the field .sql("column") or .no_json
     q_null(qy, name);
     break;
@@ -1355,6 +1477,19 @@ bool db_insert_into(WDB *db, const WModel *m, const void *obj, i64 *id_out) {
   WRes r = db_exec_model(db, "insert", m, obj);
   if (id_out) *id_out = r.last_id;
   return r.ok;
+}
+
+// The insert `db_insert` expands to. The key comes back from all three drivers (sqlite's
+// rowid, postgres `returning`, MySQL's `last_insert_id`); discarding it left `obj.id` at 0
+// after a successful insert, which is the kind of wrong that only shows up on the next
+// query. `db_save_` has always written it back; an insert does the same.
+static const WField *model_pk(const WModel *m);
+bool db_insert_(WDB *db, const WModel *m, void *obj) {
+  const WField *pk = model_pk(m);
+  i64 id = 0;
+  if (!db_insert_into(db, m, obj, &id)) return false;
+  if (pk && WC_KIND_IS_INT(pk->kind) && id) wfield_set_i64(pk, obj, id);
+  return true;
 }
 
 // ---------------------------------------------------------------- typed filters
@@ -2991,6 +3126,11 @@ bool model_from_row_dup(const WModel *m, WRow *r, void *out, Arena *a) {
         memcpy(copy.p, bb->p, bb->n);
         *bb = copy;
       }
+    } else if (f->kind == WK_VEC && f->q.json_array && f->vec) {
+      // The mirror of bind_field's WK_VEC case: the column is JSON text, and a NULL
+      // (what a row written before the column existed holds) reads as an empty vector.
+      WVal v = row_get(r, model_column_name(f));
+      vec_from_json(a, f->vec, dst, v.kind == WV_TEXT ? v.s : (str){"", 0});
     }
   }
   return true;

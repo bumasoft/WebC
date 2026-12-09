@@ -3,7 +3,7 @@
 //
 //   WDB *db = db_open(env("DATABASE_URL"));
 //   Account a = { .email = email, .password_hash = hash };
-//   Account *saved = db_insert(db, Account, &a);
+//   db_insert(db, Account, &a);   // a.id is the new key afterwards
 //
 // Drivers: sqlite (embedded, default for dev) and postgres (wire protocol, no libpq).
 #ifndef WEBC_DB_H
@@ -194,7 +194,13 @@ typedef struct WOpts {
 } WOpts;
 
 WRes db_exec_model(WDB *db, const char *verb, const WModel *m, const void *obj);
+// The raw insert: the new key comes back in `*id_out` and the struct is untouched.
+// Prefer `db_insert` — this is for a caller that wants the key without the write-back.
 bool db_insert_into(WDB *db, const WModel *m, const void *obj, i64 *id_out);
+// The insert `db_insert` expands to: the new key is written back into the model's
+// integer pk field, exactly as `db_save` does, so `json(201, Todo, &t)` is a whole
+// create handler.
+bool db_insert_(WDB *db, const WModel *m, void *obj);
 WRes db_select_where(WDB *db, const WModel *m, const char *where, WQuery *params);
 // Fill a model vector from a select. `db_all(db, Todo)` expects the collection to
 // be called VecTodo, the name WEBC_VEC_DEFINE gives it by convention.
@@ -247,13 +253,7 @@ void *db_find_where(const WModel *m, const char *where, WQuery *qy);
 #define WC_DBDEL_2(T_, id_) db_delete_(T_##_modelof(), (i64)(id_))
 #define db_count(T_) db_count_(T_##_modelof())
 
-#define db_insert(db_, T_, obj_)                                               \
-  ({                                                                          \
-    i64 _id_ = 0;                                                             \
-    bool _ok_ = db_insert_into((db_), T_##_modelof(), (obj_), &_id_);          \
-    (void)_ok_;                                                               \
-    _ok_;                                                                     \
-  })
+#define db_insert(db_, T_, obj_) db_insert_((db_), T_##_modelof(), (void *)(obj_))
 #define db_update(db_, T_, obj_)   db_exec_model((db_), "update", T_##_modelof(), (obj_)).ok
 #define WC_DBDEL_3(db_, T_, id_)                                               \
   db_exec_sql((db_), str_fmt(nullptr, "delete from %s where id = %lld",         \

@@ -1,8 +1,11 @@
-# webc api — 1842 names, 1007 macros, 835 prototypes, 58 headers
-# of those, 268 are standard-library names (opt-in) and 1574 are core
+# webc api — 1843 names, 1007 macros, 836 prototypes, 58 headers
+# of those, 268 are standard-library names (opt-in) and 1575 are core
 # written by `webc api --write`, checked by `webc api` (P10's surface ratchet).
 # A name that leaves this file was deleted on purpose. A name that appears was
 # added — and adding one is the change the budget exists to make you think about.
+# 1843: `db_insert_` — the function `db_insert` expands to. It writes the new key back into
+# the model's pk field, which is what `db_save_` has always done; before it the macro threw
+# the key away and `obj.id` stayed 0 after a successful insert. One name, one bug closed.
 # 1842: `wc_live_never_opened` — the live module's runtime backstop: the wasm glue
 # (src/wasm_glue.c) queries it so a live channel that was never opened still resolves
 # instead of faulting. It merged in abdddb0 with a regression test (check_wiring), but
@@ -789,6 +792,7 @@ db_get
 db_increment
 db_increment_
 db_insert
+db_insert_
 db_insert_into
 db_max
 db_max_
@@ -1563,6 +1567,7 @@ wc_live_broadcast
 wc_live_connect
 wc_live_mark
 wc_live_marks
+wc_live_never_opened
 wc_live_presence
 wc_live_presence_slot
 wc_live_pump

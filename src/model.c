@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // WebC — model metadata consumers: JSON codec, form parser, validators, SQL text.
 #include <math.h>
+#include <webc/log.h>
 #include <webc/model.h>
 #include <webc/multipart.h>
 
@@ -1031,12 +1032,42 @@ char *wc_snake_plural(const char *name) {
 static const WModel *g_models[WC_MODELS_MAX];
 static i32 g_nmodels;
 
+bool wc_vec_elem_is_scalar(u8 k) {
+  return k == WK_I8 || k == WK_I16 || k == WK_I32 || k == WK_I64 || k == WK_U8 ||
+         k == WK_U16 || k == WK_U32 || k == WK_U64 || k == WK_F32 || k == WK_F64 ||
+         k == WK_BOOL || k == WK_STR || k == WK_TEXT;
+}
+
+// A Vec field is a JSON array on the wire and *nothing* in a table unless it says
+// `.json_array = true`. Without that, the SQL mapper binds NULL and the column is empty
+// forever — a shape that reads as "the database lost my tags". Say it once, at boot, with
+// the model and the field named: registration is already deduplicated by name, so this is
+// the one-time warning it needs to be.
+static void model_warn_vec_columns(const WModel *m) {
+  for (i32 i = 0; m && i < m->n; i++) {
+    const WField *f = &m->fields[i];
+    if (f->kind != WK_VEC || !f->vec) continue;
+    if (!f->q.json_array) {
+      log_warn("a Vec field has no column: add .json_array = true to store it",
+               {"model", str_lit(m->name ? m->name : "?")},
+               {"field", str_lit(f->name ? f->name : "?")},
+               {"fix", str_lit(".json_array = true")});
+    } else if (!wc_vec_elem_is_scalar(f->vec->elem_kind)) {
+      log_warn("a Vec column can only hold scalars: this one's elements have no column spelling",
+               {"model", str_lit(m->name ? m->name : "?")},
+               {"field", str_lit(f->name ? f->name : "?")},
+               {"element", str_lit(wc_kind_name(f->vec->elem_kind))});
+    }
+  }
+}
+
 void model_register(const WModel *m) {
   if (!m || !m->name) return;
   for (i32 i = 0; i < g_nmodels; i++)
     if (strcmp(g_models[i]->name, m->name) == 0) return;
   if (g_nmodels >= WC_MODELS_MAX) return; // 256 models is not a schema, it is a mistake
   g_models[g_nmodels++] = m;
+  model_warn_vec_columns(m);
 }
 
 i32 model_registry_count(void) { return g_nmodels; }
