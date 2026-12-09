@@ -105,6 +105,26 @@ convert at the call.
 `WEBC_STRICT_LIFETIME=1` mprotects a scope arena when it dies, so a `Text` used past
 its scope crashes in development instead of showing yesterday's bytes.
 
+**Splitting and joining are framework verbs, because every app hand-rolls them and the
+hand-rolled form underflows.** `rest.n -= at + 1` with `at == rest.n` — an input ending in
+the separator — wraps to `SIZE_MAX`, and the next read SIGBUSes. Both verbs are index-based
+loops; neither can wrap:
+
+```c
+VecStr parts = vec_str_new();            // or a zeroed VecStr
+str_split(a, csv, ",", &parts);          // appends to parts; empty parts kept
+str line = str_join(a, &parts, "|");
+```
+
+`str_split` appends to a `VecStr` (§3) and keeps empty parts: `"a,,b"` splits to `"a"`, `""`,
+`"b"`; a trailing separator yields a final empty part (`"a,"` → `"a"`, `""`); empty input
+yields an empty vector, not one empty part. `str_join` is the exact inverse: the parts joined
+with `sep`. The parts are `str` slices into the original string and the vector's storage is
+allocated in the arena `a` — nothing is copied. The separator is matched byte-wise; for the
+separators that matter in practice that cannot land inside a codepoint (an ASCII byte never
+occurs inside a multi-byte UTF-8 sequence, and UTF-8 is self-synchronizing), and a separator
+made purely of continuation bytes is the documented exception.
+
 **Errors.**
 
 ```c
@@ -499,6 +519,14 @@ batch { set(a, 1); set(b, 2); }   // effects run once
 non-blocking I/O that parks the task rather than the thread. `webc_serve` runs an
 accept task per listener and one task per connection; blocking I/O inside a handler
 parks only that task.
+
+**Every task body runs with an arena of its own.** The worker binds a scoped arena at
+task start and releases it at task end — the same mechanism the request path rides — so
+`fmt()`, `text_copy()` and `persist()` work inside a `task_async` body exactly as they do
+in a request. `wc_alloc()` is the allocator that is always task-safe: the arena if one is
+bound, the heap otherwise, so it never assumes a request. But inside a task the bound arena
+is the task's own, and everything allocated there — `wc_alloc()` included — dies with the
+task: a value that must outlive it goes through `persist()` into the app arena.
 
 Cancellation is a value, not a goroutine:
 

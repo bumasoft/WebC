@@ -152,21 +152,30 @@ where the mismatch actually occurs. The inventoried signatures are unified behin
 removed in the next major. The cost is a generation of dual spellings; the benefit is that the next
 mismatch has a rule to be measured against.
 
-## D11 — `shared.h` and `http.h`: decision pending, options recorded
+## D11 — `shared.h` includes `http.h`: the include weight does not demand a split
 
-The view half (`shared.h`) cannot see `cookie()` and the other request accessors, because it does not
-include `http.h` — and a compile error is not a hint. There is no include cycle: `http.h` does not
-include `shared.h`. Two options are on the table, and the choice is deferred until build time is
-measured across `examples/`:
+The view half (`shared.h`) could not see `cookie()` and the other request accessors, because it
+did not include `http.h` — and a compile error is not a hint. There is no include cycle:
+`http.h` does not include `shared.h`. Two options were on the table, and the choice was deferred
+until build time was measured across `examples/`:
 
 1. include `<webc/http.h>` from `include/webc/shared.h` — the smallest change, at the cost of the
    include weight every view half pays;
 2. split the request accessors — `req_cookie`, `webc_req_current`, the `cookie()` macro — into a
    small `webc/req.h` that both headers include, keeping the view half's include list honest.
 
-Whichever lands, `shared.h`'s header comment states what the view half can see, so the next person
-does not have to discover it by a compile error. This entry is the record of the options; the
-implementation engineer's measurement decides, and the decision gets written here.
+**Option 1 landed.** Measured, not assumed: a view TU compiles ~5% slower with `http.h` in it
+(accounts 0.076s → 0.080s, todo 0.067s → 0.071s, median of 15 runs), and a view TU is a small
+fraction of an example build — the full-build delta is inside run-to-run noise. Option 2 would
+save a few percent but costs a new header, surgery on `http.h`, and an api.txt header bump; the
+include weight does not demand it, so the simpler include stands. `http.h` is already wasm-safe —
+`fe.c` and `dom.c`, both in the wasm source set, include it today.
+
+`shared.h`'s header comment now states what the view half can see, with the one caveat that
+matters: the accessors read the *current* request, and the browser half has none —
+`webc_req_current()` lives in `http.c`, which is not in the wasm source set — so a view that
+calls `cookie()` and also compiles for the browser guards the call with `#ifndef __wasm__`, the
+guard the framework's own `fe.c` puts around the same call.
 
 ## D12 — `db_group_sum` is deferred, with a trigger
 
@@ -176,13 +185,20 @@ sum_field)` helper is therefore **deferred, not refused**, with the trigger writ
 needs it twice. Until then the workaround is the answer, and the worked example (spend per model,
 revenue per day) lives in the ORM guide.
 
-## D13 — `-Wmissing-field-initializers`: outcome pending
+## D13 — `-Wmissing-field-initializers` ships for app sources; the lint rule names the trap
 
 A `const char *` assigned into a `str` field compiles with `.n = 0` and no diagnostic — the silent
-half of the friction that made every posting fail validation as `WC_POST_INVALID`. The plan is two
+half of the friction that made every posting fail validation as `WC_POST_INVALID`. The plan was two
 layers: a lint rule that flags the shape (a designated initialiser assigning a bare identifier or
-string-literal macro to a `str` field without a sibling `.n`), and — pending measurement —
-`webc build` adding `-Wmissing-field-initializers` for first-party app sources only, with framework
-headers compiled `-isystem` so their partial designated initialisers stay quiet. The compiler layer
-ships only if the noise across `examples/` is acceptable; if it is not, the lint rule stands alone
-and this entry records that. The measurement decides, and the outcome gets written here.
+string-literal macro to a `str` field without a sibling `.n`), and `webc build` adding
+`-Wmissing-field-initializers` for first-party app sources only, with framework headers compiled
+`-isystem` so their partial designated initialisers stay quiet. The compiler layer ships only if
+the noise across `examples/` is acceptable.
+
+**Both layers landed.** The compiler layer ships: `webc build` adds `-Wmissing-field-initializers`
+for app sources and compiles the framework headers with `-isystem`, so their partial initialisers
+(`WC_QUAL` and friends) stay quiet — the warning is for first-party code, and only first-party
+code. Measured: 0 warnings across all examples in a real build; the one warning seen anywhere came
+from compiling the stdlib's browser-only source directly, outside the build's flag set. The lint
+layer speaks only for fields whose type the index knows: a plain struct's `.name = "x"` is correct
+C, `in.email` is a whole-str copy, and `str_lit(...)` is the fix — none of them are the trap.

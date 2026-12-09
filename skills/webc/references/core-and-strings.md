@@ -7,7 +7,7 @@ generated and never edited.
 ## What is in this file
 - line 10: `docs/reference.md` — 1. House rules
 - line 26: `docs/reference.md` — 2. Core
-- line 128: `docs/reference.md` — 3. Collections
+- line 148: `docs/reference.md` — 3. Collections
 
 ---
 
@@ -94,6 +94,26 @@ convert at the call.
 
 `WEBC_STRICT_LIFETIME=1` mprotects a scope arena when it dies, so a `Text` used past
 its scope crashes in development instead of showing yesterday's bytes.
+
+**Splitting and joining are framework verbs, because every app hand-rolls them and the
+hand-rolled form underflows.** `rest.n -= at + 1` with `at == rest.n` — an input ending in
+the separator — wraps to `SIZE_MAX`, and the next read SIGBUSes. Both verbs are index-based
+loops; neither can wrap:
+
+```c
+VecStr parts = vec_str_new();            // or a zeroed VecStr
+str_split(a, csv, ",", &parts);          // appends to parts; empty parts kept
+str line = str_join(a, &parts, "|");
+```
+
+`str_split` appends to a `VecStr` (§3) and keeps empty parts: `"a,,b"` splits to `"a"`, `""`,
+`"b"`; a trailing separator yields a final empty part (`"a,"` → `"a"`, `""`); empty input
+yields an empty vector, not one empty part. `str_join` is the exact inverse: the parts joined
+with `sep`. The parts are `str` slices into the original string and the vector's storage is
+allocated in the arena `a` — nothing is copied. The separator is matched byte-wise; for the
+separators that matter in practice that cannot land inside a codepoint (an ASCII byte never
+occurs inside a multi-byte UTF-8 sequence, and UTF-8 is self-synchronizing), and a separator
+made purely of continuation bytes is the documented exception.
 
 **Errors.**
 

@@ -6,7 +6,7 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/stdlib.md`
-- line 254: `docs/reference.md` — 12i. The standard library: `webc/<module>.h`
+- line 256: `docs/reference.md` — 12i. The standard library: `webc/<module>.h`
 
 ---
 
@@ -49,10 +49,12 @@ webc stdlib --used           # what this app already includes
 | `limits` | platform | a rate limit that is one line, and a table that cannot grow |
 | `pwa` | platform | installable and offline: manifest, worker, cache keyed by the build |
 
-Taking **all of them** costs 11.3 KB gzip on a floor of 33.9 KB — measured, not estimated, by
-`webc stdlib --weigh`, which builds a probe per module. A typical app takes two or three.
-`richtext` is 5.3 KB of that on its own: a parser and an allow-list in the browser half, paid only
-by the page that renders a stored body in wasm.
+Taking **all of them** costs 12.3 KB gzip in the browser half, on a floor of 33.9 KB — measured,
+not estimated, by `webc stdlib --weigh`, which builds a probe per module. The figure is the
+browser half's, and that is the honest scope: a module that is server-side only (`re`, `mail`,
+`jobs`, …) costs no bytes in the browser, so the shelf can grow there without moving this number.
+A typical app takes two or three. `richtext` is 5.3 KB of that on its own: a parser and an
+allow-list in the browser half, paid only by the page that renders a stored body in wasm.
 
 ## What a module looks like
 
