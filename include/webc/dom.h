@@ -676,7 +676,15 @@ void wc_kids_(WKids k);
 #define declare_view(N_, ...)                                                  \
   void WC_CAT(view_, N_)(WBuild *, void *);                                    \
   __VA_OPT__(typedef __VA_ARGS__ WC_CAT(N_, _ctx);)
-#define ACTION(N_) void WC_CAT(action_, N_)(void *, const char *);
+// The declaration half, for a shared header that both files include:
+//
+//   app.h:   declare_action(toggle);        // what both halves name
+//   client.c: action(toggle) { … }          // what one half defines
+//
+// `ACTION(N_)` is the older spelling of the same thing; it stays for one release so a
+// tree does not have to be converted in the same commit it upgrades in.
+#define declare_action(N_) void WC_CAT(action_, N_)(void *, const char *);
+#define ACTION(N_) declare_action(N_)
 
 // ---------------------------------------------------------------- actions
 //

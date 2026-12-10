@@ -57,6 +57,24 @@ __attribute__((export_name("webc_mount"))) void webc_mount_view(i32 idx, const c
 }
 
 static void mount_any(void (*view2)(WBuild *b, void *ctx), void *ctx, const char *selector) {
+  // A second mount on the same selector is never a bigger page: it is an action that
+  // believed it had to re-render. The old message sent everyone to WC_MAX_VIEWS, which is
+  // the wrong place — an action re-renders by itself, and a frame callback does too.
+  for (i32 i = 0; i < g_nviews; i++)
+    if (g_views[i].selector && selector && strcmp(g_views[i].selector, selector) == 0) {
+      // The selector goes in the message: with two views in a page, "the second mount" is
+      // not an address, and `#root` is.
+      static char msg[192];
+      snprintf(msg, sizeof msg,
+               "mount() called twice for \"%s\": a view runs once per action and once per "
+               "deliverable frame, so mount() belongs in client_main — once",
+               selector);
+      // Warned, not refused: an app that really does mount a selector twice keeps the
+      // behaviour it had, and the line is what tells it why that behaviour looks odd.
+      wc_limit_once((const void *)&g_views[i], msg, "one mount per selector",
+                    "the second mount");
+      break;
+    }
   if (g_nviews >= WC_MAX_VIEWS) {
     wc_limit_once(&g_nviews, "view limit reached: this view never mounts", "WC_MAX_VIEWS", "view");
     return;

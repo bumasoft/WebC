@@ -218,6 +218,26 @@ crashed in.
 
 ---
 
+### <a name="ring"></a>2b. A bounded queue that says when it drops
+
+`WRing` is the shape every socket client writes by hand: a fixed number of fixed-size
+slots, written from one place and drained from another, where `if (full) return;` silently
+drops a request that was never sent.
+
+```c
+WRing q;
+wring_init(&q, 64, 4096);                  // 64 slots of 4096 bytes, on the heap
+if (!wring_push(&q, frame, n)) { /* did not fit — wring_dropped(&q) says how many */ }
+u8 buf[4096];
+i32 n;
+while ((n = wring_pop(&q, buf, sizeof buf)) > 0) write(fd, buf, (size_t)n);
+```
+
+The first drop prints once per queue through `wc_limit_once()`. A budget that is exceeded in
+silence is the bug; one line naming the queue is enough to find it. `wring_free()` releases
+the block; the queue is heap-owned on purpose, because an arena reset would take the frames
+still in flight with it.
+
 ## <a name="collections"></a>3. Collections
 
 ```c
@@ -238,6 +258,17 @@ run time: `json(200, &todos)` needs no model argument, and `for_each` needs no k
 expression. `db_all(Todo)` returns a `VecTodo *` built the same way.
 
 A `Vec(T)` is `{ desc, at, n, cap, arena }` — five fields, and the element array is `at`.
+Because it is a *value*, every accessor takes its address (`len(&v)`, `at(&v, i)`), and a
+hand-written loop is one `->` away from reading whatever is at the other end of a pointer.
+The loop macros take the address once and cannot be spelled the wrong way:
+
+```c
+VEC_FOREACH(&todos, Todo, t) { text("%s", t->title); }         // t is a pointer
+VEC_FOREACH_I(&todos, Todo, t, i) { text("%d %s", i, t->title); }
+```
+
+Both are safe on an empty vector: an empty `Vec` has no storage, and a loop over nothing is
+not an error.
 A hand-built vector in a test uses `.at`; `.items` is not a field, and the compiler says so
 with a field designator error that names none of the five.
 
@@ -598,6 +629,25 @@ i32 idx = select_wait(cases, n, timeout_ms);        // index, SELECT_TIMEOUT, SE
 batch { set(a, 1); set(b, 2); }   // effects run once
 ```
 
+**A task's arena, and its one-line reset.** A `task_async` body already runs with an arena
+of its own: `fmt_s()`, `text_copy()` and `persist()` work there exactly as in a request. A
+loop that runs for the life of the process would grow that arena with the uptime, so the
+reset is one call — and everything allocated since the last reset dies there:
+
+```c
+task_async(engine, arg) {
+  for (;;) {
+    task_arena_reset();                             // the last pass is dead
+    JParse p = json_parse(task_arena(), frame);     // so this may allocate freely
+    step(p);
+    wc_sleep_ms(250);
+  }
+}
+```
+
+`task_arena()` is null outside a task. An arena is a scope, not a cache: a value that must
+outlive the step goes through `persist()` into the app arena.
+
 `wm_*` primitives: `WMutex`, `WRwLock`, `WOnce`, `WWaitGroup`, and `wfd_*` for
 non-blocking I/O that parks the task rather than the thread. `webc_serve` runs an
 accept task per listener and one task per connection; blocking I/O inside a handler
@@ -751,7 +801,9 @@ href(link_to(Story, st));                      // WEBC_MODEL_ROUTE(Story, "/a/:s
 
 A page's context is filled in by **field name** when the view names its type with
 `view(Name, CtxType *c)`, or `declare_view(Name, CtxType);` in a header — the same view and
-its context type in one line, which is how a route in another file names it too. Every
+its context type in one line, which is how a route in another file names it too. An action
+has the same pair: `declare_action(toggle);` in a shared header, `action(toggle) { … }` in
+the client file that defines it. (`ACTION(x)` is the older spelling and still works.) Every
 name is then checked by the compiler — a typo is
 `field designator 'sectoin' does not refer to any field in type 'SectionPage_ctx';
 did you mean 'section'?` — and the route reads as prose:
@@ -1631,6 +1683,8 @@ void webc_boot(void) { seed_all("content", false); }   // false: only when the t
 webc seed            # run the app's boot, then load content/<table>.json for every model
 webc seed --reset    # ... deleting the rows first
 webc check           # build, test, doctor, boot, schema, routes, consistency
+                     # (its first line names the framework tree in use, and `webc.webc`
+                     #  in webc.json pins one: "0.1.0" exact, ">=0.1.0" a floor)
 webc check --verbose # ... and every finding, with the one-line fix
 ```
 
@@ -2086,7 +2140,22 @@ action(toggle, Todo *t) { t->done = !t->done; }   // the view runs again when th
 ```
 
 There is no `tick` signal to bump, and a `set(tick, get(tick) + 1)` is a write nobody
-reads — the render would have happened anyway. What a render *costs* is a different question: the whole
+reads — the render would have happened anyway.
+
+**The other half of the rule: `mount()` is called once.** In `client_main`, before the first
+render. A view runs once per action and once per deliverable frame; calling `mount` again
+inside an action does not "refresh" anything — it registers a second view and says so
+(`mount(App) called twice for "#root"`). An action that changes what the view draws re-renders
+on its own.
+
+**Where a value lives** is then the only decision left, and it is three rows:
+
+| what it is | where it lives | who writes it | who reads it |
+|---|---|---|---|
+| a value the view draws and an action changes | `state(T, n, init)` | the action, through `set` | the view, through `get` |
+| a value only the client half uses — filters, drafts, which modal is open | a field of the component's ctx struct | the action, directly | the view |
+| a value a frame callback changes | `state` — a frame is not an action, and a ctx field written there draws nothing | the callback, through the node it owns | the view |
+| a value the *server* also needs | neither: it goes in the seed document, and the reply that changes it | the route, then the frame | the view, from `ctx` | What a render *costs* is a different question: the whole
 view runs again, so keep expensive work out of it — that is what §12b2's jobs are for.
 
 The exception is the one §12j adds: a node the view declared as **live** (`text_live`,
@@ -3436,12 +3505,14 @@ trees on the page, and `WebC.diagnostics().hydrated` is `false`.
 ```js
 WebC.diagnostics()
 // { ops: 2250, badOps: 0, lastBad: null,
-//   created: 1, createdEls: 0, anchors: 633, hydrated: true }
+//   created: 1, createdEls: 0, anchors: 633, hydrated: true, seeded: true }
 ```
 
 `anchors` is how many `data-wc` nodes the server sent, `createdEls` how many elements the first
 batch had to *build* (every text node is created on a perfect adoption, which is why the text
-count is separate), and `hydrated` is the verdict. The two halves have to render the same tree
+count is separate), `hydrated` is the verdict, and `seeded` says whether the seed document
+ever reached the module — the one fact that separates "no seed was sent" from "the seed
+arrived and was empty". The two halves have to render the same tree
 for adoption to work: seed the module from the server's own JSON with `data:` before it starts,
 and keep the first render free of anything that does not exist in the request (`Date.now()`,
 `localStorage`, a fetch that lands later).
@@ -4000,8 +4071,13 @@ webc build --target wasm    compile for wasm32 (needs wasi-sdk, see §13b)
 webc dev                    build, run, rebuild on save. A css edit swaps one
                             stylesheet, a client edit swaps the wasm module under the
                             page (DOM, signals, scroll and caret survive), a server
-                            edit restarts the process, a build failure shows the
-                            translated error over the last good page
+                            edit restarts the process (the page keeps its DOM, its
+                            signals and its scroll, and its streams reconnect), a
+                            webc.json edit is the one that reloads the page. Each
+                            says which of those it did, on the terminal line after
+                            "built in N ms", because the alternative is finding out
+                            by experiment, a build failure shows the translated error
+                            over the last good page
 webc serve [--port N] [--host H] [--no-build] [--quiet]
                             the app as a deployment runs it: a release build, no
                             watcher, gzip on. A browser-only project is served by the
@@ -4018,6 +4094,13 @@ webc test [suite] [--filter=suite] [--test=name] [--list] [--macros] [--json] [-
                             type-checks every public DSL construct for both targets,
                             --watch reruns whenever src/, tests/ or webc.json changes
 webc check [--json]        build + test + doctor + boot + schema + routes + lint, one line
+                            per stage. It opens by naming the framework it is compiling
+                            against — `framework 0.1.0 at ~/.local/share/webc/0.1.0
+                            (installed)` — because a checkout and an install differ, and
+                            every symptom of that difference looks like a bug in the app
+webc which <name>          which header declares a symbol, and which tree that header is
+                            in: the one command that answers "is this the 0.1.0 I read
+                            the docs from" (§14). Same records as `webc api <name>`
                             each (boot and schema are skipped for a browser-only app — a
                             `client` set and no `server` set has no binary to run).
                             `--json` is the same gate as `{ok, steps:[{name, ok, output}]}`

@@ -1660,6 +1660,21 @@ void task_async(WgFn fn, void *arg) {
   (void)wg_spawn_a(fn, arg, "async", arena_new_labeled(64 * 1024, "task"));
 }
 
+// The arena a task body is already running in, and the one-line reset that makes it a
+// per-iteration scope. A background loop parses a frame a second; without this its arena
+// grows with the uptime, and the two ways out — `arena_new` and `wc_arena_get()` — are both
+// lint-refused in app code, so the third way people take is not allocating at all, which is
+// a hand-written scanner where a parser existed (dx spec 1.5, round 4's 4.6).
+Arena *task_arena(void) {
+  Wg *g = cur_task();
+  return g ? g->arena : nullptr;
+}
+
+void task_arena_reset(void) {
+  Arena *a = task_arena();
+  if (a) arena_reset(a);
+}
+
 typedef struct JoinBox {
   WgFn fn;
   void *arg;

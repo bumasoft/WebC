@@ -129,6 +129,22 @@ typedef struct TaskResult {
 // the task's own, and everything allocated there — wc_alloc() included — dies with the
 // task: a value that must outlive it goes through persist() into the app arena.
 void        task_async(WgFn fn, void *arg);
+
+// The arena a task body already runs in (null outside a task), and its one-line reset.
+//
+//   task_async(engine, me) {
+//     for (;;) {
+//       task_arena_reset();              // everything from the last pass is dead
+//       JParse p = json_parse(task_arena(), frame);   // …so this is free to allocate
+//       step(p);
+//       wc_sleep_ms(250);
+//     }
+//   }
+//
+// An arena is an allocation scope, not a cache: a value that must outlive the loop step
+// goes through persist() into the app arena, exactly as in a request.
+Arena *task_arena(void);
+void   task_arena_reset(void);
 WTaskHandle *task_result(WgFn fn, void *arg);
 TaskResult  task_join(WTaskHandle *h);
 i32         task_join_all(WTaskHandle **hs, i32 n);   // 0 = all ok, else index+1

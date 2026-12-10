@@ -1365,6 +1365,8 @@ void webc_boot(void) { seed_all("content", false); }   // false: only when the t
 webc seed            # run the app's boot, then load content/<table>.json for every model
 webc seed --reset    # ... deleting the rows first
 webc check           # build, test, doctor, boot, schema, routes, consistency
+                     # (its first line names the framework tree in use, and `webc.webc`
+                     #  in webc.json pins one: "0.1.0" exact, ">=0.1.0" a floor)
 webc check --verbose # ... and every finding, with the one-line fix
 ```
 

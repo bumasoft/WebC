@@ -25,6 +25,25 @@ i32 idx = select_wait(cases, n, timeout_ms);        // index, SELECT_TIMEOUT, SE
 batch { set(a, 1); set(b, 2); }   // effects run once
 ```
 
+**A task's arena, and its one-line reset.** A `task_async` body already runs with an arena
+of its own: `fmt_s()`, `text_copy()` and `persist()` work there exactly as in a request. A
+loop that runs for the life of the process would grow that arena with the uptime, so the
+reset is one call — and everything allocated since the last reset dies there:
+
+```c
+task_async(engine, arg) {
+  for (;;) {
+    task_arena_reset();                             // the last pass is dead
+    JParse p = json_parse(task_arena(), frame);     // so this may allocate freely
+    step(p);
+    wc_sleep_ms(250);
+  }
+}
+```
+
+`task_arena()` is null outside a task. An arena is a scope, not a cache: a value that must
+outlive the step goes through `persist()` into the app arena.
+
 `wm_*` primitives: `WMutex`, `WRwLock`, `WOnce`, `WWaitGroup`, and `wfd_*` for
 non-blocking I/O that parks the task rather than the thread. `webc_serve` runs an
 accept task per listener and one task per connection; blocking I/O inside a handler

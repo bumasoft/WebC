@@ -7,7 +7,7 @@ generated and never edited.
 ## What is in this file
 - line 8: guide `website/src/content/guides/http.md`
 - line 274: `docs/reference.md` — 7. HTTP
-- line 705: `docs/reference.md` — 8. Middleware
+- line 707: `docs/reference.md` — 8. Middleware
 
 ---
 
@@ -370,7 +370,9 @@ href(link_to(Story, st));                      // WEBC_MODEL_ROUTE(Story, "/a/:s
 
 A page's context is filled in by **field name** when the view names its type with
 `view(Name, CtxType *c)`, or `declare_view(Name, CtxType);` in a header — the same view and
-its context type in one line, which is how a route in another file names it too. Every
+its context type in one line, which is how a route in another file names it too. An action
+has the same pair: `declare_action(toggle);` in a shared header, `action(toggle) { … }` in
+the client file that defines it. (`ACTION(x)` is the older spelling and still works.) Every
 name is then checked by the compiler — a typo is
 `field designator 'sectoin' does not refer to any field in type 'SectionPage_ctx';
 did you mean 'section'?` — and the route reads as prose:

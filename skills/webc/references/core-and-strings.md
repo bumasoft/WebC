@@ -7,7 +7,7 @@ generated and never edited.
 ## What is in this file
 - line 10: `docs/reference.md` — 1. House rules
 - line 32: `docs/reference.md` — 2. Core
-- line 207: `docs/reference.md` — 3. Collections
+- line 226: `docs/reference.md` — 3. Collections
 
 ---
 
@@ -209,6 +209,25 @@ crashed in.
 ---
 
 
+`WRing` is the shape every socket client writes by hand: a fixed number of fixed-size
+slots, written from one place and drained from another, where `if (full) return;` silently
+drops a request that was never sent.
+
+```c
+WRing q;
+wring_init(&q, 64, 4096);                  // 64 slots of 4096 bytes, on the heap
+if (!wring_push(&q, frame, n)) { /* did not fit — wring_dropped(&q) says how many */ }
+u8 buf[4096];
+i32 n;
+while ((n = wring_pop(&q, buf, sizeof buf)) > 0) write(fd, buf, (size_t)n);
+```
+
+The first drop prints once per queue through `wc_limit_once()`. A budget that is exceeded in
+silence is the bug; one line naming the queue is enough to find it. `wring_free()` releases
+the block; the queue is heap-owned on purpose, because an arena reset would take the frames
+still in flight with it.
+
+
 
 <!-- docs/reference.md: 3. Collections -->
 
@@ -230,6 +249,17 @@ run time: `json(200, &todos)` needs no model argument, and `for_each` needs no k
 expression. `db_all(Todo)` returns a `VecTodo *` built the same way.
 
 A `Vec(T)` is `{ desc, at, n, cap, arena }` — five fields, and the element array is `at`.
+Because it is a *value*, every accessor takes its address (`len(&v)`, `at(&v, i)`), and a
+hand-written loop is one `->` away from reading whatever is at the other end of a pointer.
+The loop macros take the address once and cannot be spelled the wrong way:
+
+```c
+VEC_FOREACH(&todos, Todo, t) { text("%s", t->title); }         // t is a pointer
+VEC_FOREACH_I(&todos, Todo, t, i) { text("%d %s", i, t->title); }
+```
+
+Both are safe on an empty vector: an empty `Vec` has no storage, and a loop over nothing is
+not an error.
 A hand-built vector in a test uses `.at`; `.items` is not a field, and the compiler says so
 with a field designator error that names none of the five.
 

@@ -217,6 +217,15 @@ errdefer(free_it, buf) { ... }  // runs only when the block leaves through a fai
 <p><code>panic(...)</code> prints, then unwinds to the nearest <code>wc_try_begin</code> frame if one is installed — which is how the <code>recover</code> middleware turns a panic into a 500 instead of killing a worker.</p>
 <p><strong>A 500 says where it happened.</strong> The body is still a flat <code>{error, message}</code>, and the message carries the request: <code>internal error — GET /a/x (route /a/:slug, id 6f1c…)</code>. A <code>fail(500, …)</code> keeps its own sentence in that place; a genuine panic stays <code>internal error</code> so a broken handler cannot leak its internals to a stranger. The route, the method and the id are not internals — they are what makes the report usable — and the same four fields open the log line and the crash report's first line, so a <code>crash-*.txt</code> names the request it crashed in.</p>
 <hr>
+<h2 id="ring">2b. A bounded queue that says when it drops<a class="h-anchor" href="#ring" aria-label="Link to this section">#</a></h2>
+<p><code>WRing</code> is the shape every socket client writes by hand: a fixed number of fixed-size slots, written from one place and drained from another, where <code>if (full) return;</code> silently drops a request that was never sent.</p>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">WRing q;
+wring_init(&amp;q, 64, 4096);                  // 64 slots of 4096 bytes, on the heap
+if (!wring_push(&amp;q, frame, n)) { /* did not fit — wring_dropped(&amp;q) says how many */ }
+u8 buf[4096];
+i32 n;
+while ((n = wring_pop(&amp;q, buf, sizeof buf)) &gt; 0) write(fd, buf, (size_t)n);</code></pre></div>
+<p>The first drop prints once per queue through <code>wc_limit_once()</code>. A budget that is exceeded in silence is the bug; one line naming the queue is enough to find it. <code>wring_free()</code> releases the block; the queue is heap-owned on purpose, because an arena reset would take the frames still in flight with it.</p>
       <footer class="article__foot"><a class="editlink" href="https://github.com/bumasoft/WebC/blob/main/docs/reference.md" target="_blank" rel="noreferrer">Edit this page on GitHub</a></footer>
       <nav class="pager" aria-label="Previous and next">
 <a class="pager__link pager__link--prev" href="../reference/house-rules.html"><span class="pager__dir">Previous</span><span class="pager__title">1. House rules</span></a>

@@ -194,6 +194,10 @@ typedef struct Config {
   bool dev;
   char cflags[512];
   char ldflags[512];
+  // `webc`: the framework version this project was written against ("0.1.0" or
+  // ">=0.1.0"). A checkout and an install differ, and the compile error that difference
+  // produces names a symbol, never the tree — this is the line that names the tree.
+  char webc[64];
   // The three file sets: a project that names them is split into a shared
   // middle, a server half and a client half, and `webc build` links each target
   // from its own set. Old projects name none of them and keep the src/ scan.
@@ -260,6 +264,7 @@ static const CfgKey CFG_TOP[] = {
     {"database", CK_STR, "a URL, e.g. sqlite:./data/dev.db or postgres://…"},
   {"migrations", CK_STR, "the migrations directory, when it is not ./migrations"},
     {"port", CK_INT, "the port `webc dev` serves on"},
+    {"webc", CK_STR, "the framework version this project needs, e.g. \">=0.1.0\""},
     {"cflags", CK_STR, "extra compiler flags, space separated"},
     {"ldflags", CK_STR, "extra linker flags, space separated"},
     {"server", CK_ARR, "the sources only the server half compiles"},
@@ -522,6 +527,8 @@ static void config_load(Config *c, const char *root) {
   str cflags = jstr(v, "cflags", "");
   str ldflags = jstr(v, "ldflags", "");
   snprintf(c->cflags, sizeof c->cflags, "%.*s", (int)cflags.n, cflags.p);
+  str webc_pin = jstr(v, "webc", "");
+  snprintf(c->webc, sizeof c->webc, "%.*s", (int)webc_pin.n, webc_pin.p);
   snprintf(c->ldflags, sizeof c->ldflags, "%.*s", (int)ldflags.n, ldflags.p);
   arena_destroy(a);
   config_settle(c);
@@ -2581,8 +2588,13 @@ static int cmd_test(TestArgs ta) {
     char flags[2048];
     snprintf(flags, sizeof flags,
              "-std=c23 -g -O0 -Werror=return-type -I %s -I . -I %s "
-             "-D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1 -Dmain=webc_app_main",
-             inc, cfg.src);
+             "-D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1 -Dmain=webc_app_main%s%s",
+             inc, cfg.src, cfg.cflags[0] ? " " : "", cfg.cflags);
+    // A project's cflags (and ldflags) are the project's, not the app target's: a test that
+    // compiles the same headers without them sees a different struct, a missing OpenSSL, or
+    // a feature macro that is off, and the failure lands on a file the change never touched.
+    // That is why they are on every compile this command owns. The object-cache key below
+    // hashes this whole string, so a flag that changes is a recompile for free.
     // The cache key is what `.webc/obj` uses — the flags plus a stamp the compiler cannot
     // see — with the source's own content hash standing in for its timestamp. A tree that
     // did not change compiles nothing even when a checkout moved every mtime; the object's
@@ -2683,9 +2695,10 @@ static int cmd_test(TestArgs ta) {
     Buf cmd;
     buf_init(&cmd, nullptr, 2048);
     buf_printf(&cmd,
-               "%s -std=c23 -g -I %s -I tests -I %s -I . -D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1 "
-               "tests/%s%s %s -o %s -lpthread -lz -lsqlite3 -fsanitize=address,undefined",
-               g_cc, inc, cfg.src, e->d_name, buf_cstr(&objlist), lib, out);
+               "%s -std=c23 -g -I %s -I tests -I %s -I . -D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1%s%s "
+               "tests/%s%s %s -o %s -lpthread -lz -lsqlite3 -fsanitize=address,undefined%s%s",
+               g_cc, inc, cfg.src, cfg.cflags[0] ? " " : "", cfg.cflags, e->d_name,
+               buf_cstr(&objlist), lib, out, cfg.ldflags[0] ? " " : "", cfg.ldflags);
     if (!run_cmd(buf_cstr(&cmd), true)) {
       failures++;
       // A link failure is not the same message as a compile failure in the suite itself:
@@ -2709,6 +2722,11 @@ static int cmd_test(TestArgs ta) {
         }
       } else {
         fprintf(stderr, "webc: could not build tests/%s\n", e->d_name);
+        // "your flags are wrong" and "your flags are missing" look identical in a wall of
+        // clang output; when the project sets cflags, say they were applied.
+        if (cfg.cflags[0] || cfg.ldflags[0])
+          fprintf(stderr, "      (the project's cflags/ldflags were applied: %s%s%s)\n",
+                  cfg.cflags, cfg.cflags[0] && cfg.ldflags[0] ? " " : "", cfg.ldflags);
       }
       continue;
     }
@@ -7506,6 +7524,46 @@ static int schema_drift(const Config *c, Buf *out, const char **mode_out, bool h
   return 1;
 }
 
+// Which tree the compiler is actually reading: the three rules in `webc_prefix_init()`,
+// named in the words a developer would use. It is printed by `webc check` because a
+// checkout and an install differ, and every symptom of that difference — a symbol that
+// "does not exist", a struct with the wrong shape — points at the app's own source.
+static const char *framework_origin(void) {
+  const char *env = getenv("WEBC_HOME");
+  if (env && *env) return "WEBC_HOME";
+  const char *prefix = webc_prefix();
+  const char *home = getenv("HOME");
+  char installed[1024];
+  if (home && *home) {
+    snprintf(installed, sizeof installed, "%s/.local/share/webc/", home);
+    if (strncmp(prefix, installed, strlen(installed)) == 0) return "installed";
+  }
+  return "beside the binary";
+}
+
+// "0.1.0" is exact, ">=0.1.0" is a floor, and a component left off is zero: "0.2" means
+// 0.2.0, which is what everyone means by it. Anything else is a typo and says so.
+static bool version_compare(const char *a, const char *b, int *out) {
+  int av[3] = {0, 0, 0}, bv[3] = {0, 0, 0};
+  if (sscanf(a, "%d.%d.%d", &av[0], &av[1], &av[2]) < 1) return false;
+  if (sscanf(b, "%d.%d.%d", &bv[0], &bv[1], &bv[2]) < 1) return false;
+  for (int i = 0; i < 3; i++) {
+    if (av[i] != bv[i]) { *out = av[i] < bv[i] ? -1 : 1; return true; }
+  }
+  *out = 0;
+  return true;
+}
+
+static bool version_satisfies(const char *pin, const char *have) {
+  const char *want = pin;
+  bool floor = false;
+  while (*want == ' ') want++;
+  if (want[0] == '>' && want[1] == '=') { floor = true; want += 2; }
+  int cmp = 0;
+  if (!version_compare(want, have, &cmp)) return true; // an unparseable pin is not a gate
+  return floor ? cmp <= 0 : cmp == 0;
+}
+
 static int cmd_check(bool verbose, bool wiring_only, bool json) {
   Config c;
   config_load(&c, ".");
@@ -7545,7 +7603,24 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
   i32 n = 0, problems = 0;
   ProbeRow probes[CK_PROBE_MAX];
   i32 nprobes = 0;
-  if (!json) printf("\n%s  webc check%s\n\n", g_b, g_x);
+  const char *fw_origin = framework_origin();
+  if (!json) {
+    printf("\n%s  webc check%s\n\n", g_b, g_x);
+    printf("  %s%-14s%s%s %s at %s  (%s)\n\n", g_d, "framework", g_x, CLI_VERSION,
+           g_d, webc_prefix(), fw_origin);
+  }
+  // A pin is a promise the project makes to itself; the check is where it is kept. Without
+  // this line the promise is a comment, and a tree that moved is discovered as a compile
+  // error in a file nobody touched.
+  if (c.webc[0] && !version_satisfies(c.webc, CLI_VERSION)) {
+    fprintf(stderr,
+            "webc: this project asks for framework %s, and the framework in use is %s\n"
+            "      at %s (%s)\n"
+            "      set WEBC_HOME to the checkout you meant, or install %s — `webc which <name>`\n"
+            "      says which tree declares a symbol\n",
+            c.webc, CLI_VERSION, webc_prefix(), fw_origin, c.webc);
+    return 1;
+  }
 
   char bin[1024];
   snprintf(bin, sizeof bin, "%s/.webc/%s", c.root, c.name);
@@ -8463,7 +8538,16 @@ static void dev_handle(Config *c, Watch *w, u16 changed, const char *static_path
     return;
   }
   if (need_reload) {
-    dev_reload((changed & WTCH_CONFIG) ? "config" : "server");
+    // What survives a reload is the question every dev loop answers by experiment, so the
+    // terminal answers it instead (dx spec 4.16): a server restart keeps the tab, its DOM
+    // and its signals, and reconnects the SSE room; a config change is the one that starts
+    // the page over.
+    bool cfg = (changed & WTCH_CONFIG) != 0;
+    dev_reload(cfg ? "config" : "server");
+    if (cfg)
+      info("config changed — full page reload, state rebuilt from scratch");
+    else
+      info("server restarted — DOM, signals and scroll survive; streams reconnect");
   } else if (need_wasm) {
     // the module is served at /app.wasm (mw_web_assets), not at its path on disk: a
     // cache-buster on the wrong path is a 404 and the tab goes looking for a swap it can
@@ -8471,6 +8555,7 @@ static void dev_handle(Config *c, Watch *w, u16 changed, const char *static_path
     char url[128];
     snprintf(url, sizeof url, "/app.wasm?v=%lld", (long long)wc_time_ms());
     dev_wasm(url);
+    info("client module swapped — DOM, signals and scroll survive");
   }
 }
 
@@ -10515,12 +10600,15 @@ static const LintRule LINT_RULES[] = {
     // ---- P3/P5: one state, one string
     {"signal_str(", "the str flavour of a signal", "state(Text, name, \"\")", LINT_ALL},
     {"w_state_register(", "the state registry by hand", "state(...)", LINT_ALL},
-    {"str_fmt(", "formatting into a str", "fmt()", LINT_ALL},
+    {"str_fmt(", "formatting into a str", "fmt_s()", LINT_ALL},
     {"str_cstr(", "turning a str into a char*", "Text is already char*", LINT_ALL},
     {"str_dup(", "copying into an arena", "text_copy(), persist()", LINT_ALL},
-    {"arena_alloc(", "allocating by hand", "fmt(), text_copy(), persist()", LINT_ALL},
-    {"arena_new", "an arena in app code", "nothing: the scope arena is installed", LINT_ALL},
-    {"wc_arena_get", "asking which arena is current", "fmt(), text_copy(), persist()", LINT_ALL},
+    {"arena_alloc(", "allocating by hand", "fmt_s(), text_copy(), persist()", LINT_ALL},
+    {"arena_new", "an arena in app code",
+     "the scope arena; task_arena() in a task; arena_new only when arena_destroy is on every "
+     "return path", LINT_ALL},
+    {"wc_arena_get", "asking which arena is current",
+     "wc_arena_cur (the thread's arena) or task_arena() in a task body", LINT_ALL},
     // ---- the target and the protocol
     {"__wasm__", "a target test in app code", "list the file under \"client\"", LINT_ALL},
     {"export_name", "the wasm export protocol", "nothing: the framework exports", LINT_ALL},
@@ -11358,6 +11446,19 @@ int main(int argc, char **argv) {
     if (rules) return cmd_lint_rules(json);
     if (skill) return cmd_lint_skill(skill, json);
     return cmd_lint(all, verbose, json);
+  }
+  // `webc which <name>` is `webc api <name>` under the name a developer reaches for:
+  // "which tree declares this symbol" is the question a version skew asks, and the answer
+  // is already built (`header:line`, the declaration, the doc line). One implementation,
+  // two spellings — not a fourth scanner.
+  if (strcmp(cmd, "which") == 0) {
+    if (argc < 3) {
+      fprintf(stderr, "webc which: name a symbol, e.g. `webc which attr_b`\n");
+      return 1;
+    }
+    printf("\n  %sframework%s %s at %s (%s)\n", g_b, g_x, CLI_VERSION, webc_prefix(),
+           framework_origin());
+    return cmd_api(false, false, false, argv[2], 6);
   }
   if (strcmp(cmd, "api") == 0) {
     bool write = false, verbose = false, json = false;

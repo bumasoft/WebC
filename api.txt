@@ -1,8 +1,14 @@
-# webc api — 1968 names, 1110 macros, 858 prototypes, 59 headers
-# of those, 273 are standard-library names (opt-in) and 1695 are core
+# webc api — 1977 names, 1113 macros, 864 prototypes, 59 headers
+# of those, 273 are standard-library names (opt-in) and 1704 are core
 # written by `webc api --write`, checked by `webc api` (P10's surface ratchet).
 # A name that leaves this file was deleted on purpose. A name that appears was
 # added — and adding one is the change the budget exists to make you think about.
+# Round 4 (dx spec §4) spent +9 names, all of them shapes a 6k-line port had written by
+# hand instead: VEC_FOREACH/VEC_FOREACH_I (a Vec is a value, and the hand loop read through
+# a pointer nobody set), task_arena/task_arena_reset (a task body's arena, and the one line
+# that makes a 250 ms loop step a scope), wring_init/push/pop/free (a bounded queue that
+# counts what it drops instead of dropping it silently) and declare_action (the action's
+# half of declare_view).
 # 1917: `fmt` returns to the ledger — it never left the surface, only the scanner's
 # sight: the 1.3 deprecation wrapped the declaration onto two lines, and `webc api`
 # counts single-line declarations, so fmt left the ledger while still existing. The
@@ -169,6 +175,8 @@ TEST_SETUP
 TEST_TEARDOWN
 TRY_BODY
 TRY_FORM
+VEC_FOREACH
+VEC_FOREACH_I
 Vec
 VecF64_new
 VecF64_with
@@ -963,6 +971,7 @@ db_sum_
 db_try_save
 db_update
 db_where
+declare_action
 declare_view
 defer
 dialog
@@ -1539,6 +1548,8 @@ table_row
 table_row_typed
 table_state
 target
+task_arena
+task_arena_reset
 task_async
 task_handle_free
 task_join
@@ -1965,6 +1976,10 @@ wonce_do
 wprov_current
 wprov_push
 wres_free
+wring_free
+wring_init
+wring_pop
+wring_push
 wrt_current
 wrt_destroy
 wrt_new

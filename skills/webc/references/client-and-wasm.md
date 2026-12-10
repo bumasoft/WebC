@@ -412,12 +412,14 @@ trees on the page, and `WebC.diagnostics().hydrated` is `false`.
 ```js
 WebC.diagnostics()
 // { ops: 2250, badOps: 0, lastBad: null,
-//   created: 1, createdEls: 0, anchors: 633, hydrated: true }
+//   created: 1, createdEls: 0, anchors: 633, hydrated: true, seeded: true }
 ```
 
 `anchors` is how many `data-wc` nodes the server sent, `createdEls` how many elements the first
 batch had to *build* (every text node is created on a perfect adoption, which is why the text
-count is separate), and `hydrated` is the verdict. The two halves have to render the same tree
+count is separate), `hydrated` is the verdict, and `seeded` says whether the seed document
+ever reached the module — the one fact that separates "no seed was sent" from "the seed
+arrived and was empty". The two halves have to render the same tree
 for adoption to work: seed the module from the server's own JSON with `data:` before it starts,
 and keep the first render free of anything that does not exist in the request (`Date.now()`,
 `localStorage`, a fetch that lands later).

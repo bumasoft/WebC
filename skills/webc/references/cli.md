@@ -6,10 +6,10 @@ generated and never edited.
 
 ## What is in this file
 - line 10: `docs/reference.md` — 14. The CLI
-- line 434: `docs/reference.md` — 14d. The language server
-- line 497: `docs/reference.md` — 14e. The VS Code extension
-- line 529: `docs/reference.md` — 14f. The MCP server
-- line 586: `docs/reference.md` — 14g. Working with agents
+- line 446: `docs/reference.md` — 14d. The language server
+- line 509: `docs/reference.md` — 14e. The VS Code extension
+- line 541: `docs/reference.md` — 14f. The MCP server
+- line 598: `docs/reference.md` — 14g. Working with agents
 
 ---
 
@@ -28,8 +28,13 @@ webc build --target wasm    compile for wasm32 (needs wasi-sdk, see §13b)
 webc dev                    build, run, rebuild on save. A css edit swaps one
                             stylesheet, a client edit swaps the wasm module under the
                             page (DOM, signals, scroll and caret survive), a server
-                            edit restarts the process, a build failure shows the
-                            translated error over the last good page
+                            edit restarts the process (the page keeps its DOM, its
+                            signals and its scroll, and its streams reconnect), a
+                            webc.json edit is the one that reloads the page. Each
+                            says which of those it did, on the terminal line after
+                            "built in N ms", because the alternative is finding out
+                            by experiment, a build failure shows the translated error
+                            over the last good page
 webc serve [--port N] [--host H] [--no-build] [--quiet]
                             the app as a deployment runs it: a release build, no
                             watcher, gzip on. A browser-only project is served by the
@@ -46,6 +51,13 @@ webc test [suite] [--filter=suite] [--test=name] [--list] [--macros] [--json] [-
                             type-checks every public DSL construct for both targets,
                             --watch reruns whenever src/, tests/ or webc.json changes
 webc check [--json]        build + test + doctor + boot + schema + routes + lint, one line
+                            per stage. It opens by naming the framework it is compiling
+                            against — `framework 0.1.0 at ~/.local/share/webc/0.1.0
+                            (installed)` — because a checkout and an install differ, and
+                            every symptom of that difference looks like a bug in the app
+webc which <name>          which header declares a symbol, and which tree that header is
+                            in: the one command that answers "is this the 0.1.0 I read
+                            the docs from" (§14). Same records as `webc api <name>`
                             each (boot and schema are skipped for a browser-only app — a
                             `client` set and no `server` set has no binary to run).
                             `--json` is the same gate as `{ok, steps:[{name, ok, output}]}`

@@ -1732,6 +1732,70 @@ __attribute__((weak)) void wc_limit_print(const char *msg, const char *limit, co
 #define WC_LIMIT_ONCE_SLOTS 32
 static _Atomic(uintptr_t) g_limit_seen[WC_LIMIT_ONCE_SLOTS];
 
+// ---------------------------------------------------------------- bounded queue
+
+void wring_init(WRing *r, i32 slots, i32 cap) {
+  if (!r) return;
+  if (slots <= 0) slots = 8;
+  if (cap <= 0) cap = 512;
+  r->cap = cap;
+  r->slots = slots;
+  r->head = r->tail = r->dropped = 0;
+  // Heap, not an arena: a queue outlives the request (or the loop step) that filled it,
+  // and an arena reset would take the frames still in flight with it.
+  r->buf = malloc((size_t)slots * (size_t)cap);
+  if (!r->buf) {
+    r->slots = 0;
+    r->cap = 0;
+  }
+}
+
+void wring_free(WRing *r) {
+  if (!r) return;
+  free(r->buf);
+  r->buf = nullptr;
+  r->slots = r->cap = r->head = r->tail = r->dropped = 0;
+}
+
+bool wring_push(WRing *r, const void *p, i32 n) {
+  if (!r || !r->buf || n < 0 || n > r->cap - (i32)sizeof(i32)) {
+    if (r) r->dropped++;
+    return false;
+  }
+  if (r->tail - r->head >= r->slots) {
+    r->dropped++;
+    // once per queue, not once per frame: the first drop is the finding, the rest are noise
+    wc_limit_once(r, "outbound queue is full: frames are being dropped", "slots",
+                  "the dropped frame");
+    return false;
+  }
+  // The length travels in the slot's first four bytes, so a pop needs no parallel array —
+  // one array cannot disagree with itself the way two can.
+  u8 *slot = r->buf + (size_t)(r->tail % r->slots) * (size_t)r->cap;
+  if (r->cap < 4) {
+    r->dropped++;
+    return false;
+  }
+  i32 len = n;
+  memcpy(slot, &len, sizeof len);
+  if (n) memcpy(slot + sizeof len, p, (size_t)n);
+  r->tail++;
+  return true;
+}
+
+i32 wring_pop(WRing *r, void *p, i32 cap) {
+  if (!r || !r->buf || r->head == r->tail) return 0;
+  i32 len_slot = r->head % r->slots;
+  i32 len = 0;
+  if (r->cap < 4) return 0;
+  memcpy(&len, r->buf + (size_t)len_slot * (size_t)r->cap, sizeof len);
+  if (len < 0 || len > r->cap - (i32)sizeof len) len = 0;
+  i32 want = len < cap ? len : cap;
+  if (want > 0 && p) memcpy(p, r->buf + (size_t)len_slot * (size_t)r->cap + sizeof len, (size_t)want);
+  r->head++;
+  return want;
+}
+
 void wc_limit_once(const void *id, const char *msg, const char *limit, const char *what) {
   uintptr_t key = (uintptr_t)id;
   for (i32 i = 0; i < WC_LIMIT_ONCE_SLOTS; i++) {

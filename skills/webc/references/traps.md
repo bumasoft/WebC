@@ -36,12 +36,12 @@ may name a spelling on purpose, because it is quoting it in order to forbid it.
 | `webc wires` | the wiring codegen step | nothing: wiring is a symbol now | docs |
 | `signal_str(` | the str flavour of a signal | state(Text, name, "") | all |
 | `w_state_register(` | the state registry by hand | state(...) | all |
-| `str_fmt(` | formatting into a str | fmt() | all |
+| `str_fmt(` | formatting into a str | fmt_s() | all |
 | `str_cstr(` | turning a str into a char* | Text is already char* | all |
 | `str_dup(` | copying into an arena | text_copy(), persist() | all |
-| `arena_alloc(` | allocating by hand | fmt(), text_copy(), persist() | all |
-| `arena_new` | an arena in app code | nothing: the scope arena is installed | all |
-| `wc_arena_get` | asking which arena is current | fmt(), text_copy(), persist() | all |
+| `arena_alloc(` | allocating by hand | fmt_s(), text_copy(), persist() | all |
+| `arena_new` | an arena in app code | the scope arena; task_arena() in a task; arena_new only when arena_destroy is on every return path | all |
+| `wc_arena_get` | asking which arena is current | wc_arena_cur (the thread's arena) or task_arena() in a task body | all |
 | `__wasm__` | a target test in app code | list the file under "client" | all |
 | `export_name` | the wasm export protocol | nothing: the framework exports | all |
 | `wc_app_main` | the wasm entry point | client_main { ... } | all |

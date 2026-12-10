@@ -281,6 +281,8 @@ void webc_boot(void) { seed_all(&quot;content&quot;, false); }   // false: only 
 <div class="code" data-lang="bash"><div class="code__bar"><span class="code__lang">bash</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-bash">webc seed            # run the app's boot, then load content/&lt;table&gt;.json for every model
 webc seed --reset    # ... deleting the rows first
 webc check           # build, test, doctor, boot, schema, routes, consistency
+                     # (its first line names the framework tree in use, and `webc.webc`
+                     #  in webc.json pins one: &quot;0.1.0&quot; exact, &quot;&gt;=0.1.0&quot; a floor)
 webc check --verbose # ... and every finding, with the one-line fix</code></pre></div>
 <p>The last line of <code>webc check</code> is the <strong>consistency</strong> pass: the mechanical questions a reviewer asks, each one a grep with a rule narrow enough not to lie.</p>
 <div class="code" data-lang="text"><div class="code__bar"><span class="code__lang">text</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-text">  consistent    2 notes (0 errors) — webc check --verbose lists them

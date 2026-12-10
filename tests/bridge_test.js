@@ -300,6 +300,16 @@ console.log('bridge: hydration that cannot adopt drops the stale nodes instead o
   eq(WEBC.diagnostics().hydrated, false, 'the failed adoption is reported as such');
 }
 
+console.log('bridge: diagnostics say whether the seed ever arrived');
+{
+  // `seeded` is the one field that separates "the page had no seed" from "the seed was
+  // empty" — both look like an empty first render, and the port that asked spent a day on
+  // it. It is false until webc_data() runs, and it is present from the first batch.
+  const d = WEBC.diagnostics();
+  eq('seeded' in d, true, 'diagnostics carries the seeded flag');
+  eq(d.seeded, false, 'and it is false until webc_data() runs');
+}
+
 console.log('bridge: a malformed op costs one attribute, not the batch');
 {
   const doc = new Document();

@@ -8,7 +8,7 @@ generated and never edited.
 - line 8: guide `website/src/content/guides/signals.md`
 - line 315: guide `website/src/content/guides/components.md`
 - line 557: `docs/reference.md` — 11. Signals
-- line 825: `docs/reference.md` — 12. DOM and SSR
+- line 840: `docs/reference.md` — 12. DOM and SSR
 
 ---
 
@@ -603,7 +603,22 @@ action(toggle, Todo *t) { t->done = !t->done; }   // the view runs again when th
 ```
 
 There is no `tick` signal to bump, and a `set(tick, get(tick) + 1)` is a write nobody
-reads — the render would have happened anyway. What a render *costs* is a different question: the whole
+reads — the render would have happened anyway.
+
+**The other half of the rule: `mount()` is called once.** In `client_main`, before the first
+render. A view runs once per action and once per deliverable frame; calling `mount` again
+inside an action does not "refresh" anything — it registers a second view and says so
+(`mount(App) called twice for "#root"`). An action that changes what the view draws re-renders
+on its own.
+
+**Where a value lives** is then the only decision left, and it is three rows:
+
+| what it is | where it lives | who writes it | who reads it |
+|---|---|---|---|
+| a value the view draws and an action changes | `state(T, n, init)` | the action, through `set` | the view, through `get` |
+| a value only the client half uses — filters, drafts, which modal is open | a field of the component's ctx struct | the action, directly | the view |
+| a value a frame callback changes | `state` — a frame is not an action, and a ctx field written there draws nothing | the callback, through the node it owns | the view |
+| a value the *server* also needs | neither: it goes in the seed document, and the reply that changes it | the route, then the frame | the view, from `ctx` | What a render *costs* is a different question: the whole
 view runs again, so keep expensive work out of it — that is what §12b2's jobs are for.
 
 The exception is the one §12j adds: a node the view declared as **live** (`text_live`,

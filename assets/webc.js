@@ -550,7 +550,12 @@ const WEBC = (() => {
   // from a render that reported nothing. One op with an empty attribute name
   // (`attr 247  `) took out two thirds of the tree that way. Skip it, say which op it
   // was, and keep the batch.
-  const diag = { ops: 0, badOps: 0, lastBad: null, created: 0, createdEls: 0, anchors: 0, hydrated: null };
+  // `seeded` answers the question the rest of these cannot: whether webc_data() ever ran.
+  // A page whose first render shows the empty default looks identical whether the seed was
+  // never delivered, was delivered empty, or was delivered and refused by the parse — and
+  // the port that asked spent a day on that.
+  const diag = { ops: 0, badOps: 0, lastBad: null, created: 0, createdEls: 0, anchors: 0,
+                 hydrated: null, seeded: false };
   function badOp(line, err) {
     diag.badOps++;
     diag.lastBad = line.slice(0, 200);
@@ -564,7 +569,7 @@ const WEBC = (() => {
   function diagnostics() {
     return { ops: diag.ops, badOps: diag.badOps, lastBad: diag.lastBad,
              created: diag.created, createdEls: diag.createdEls,
-             anchors: diag.anchors, hydrated: diag.hydrated };
+             anchors: diag.anchors, hydrated: diag.hydrated, seeded: diag.seeded };
   }
 
   function apply(text) {
@@ -1247,6 +1252,7 @@ const WEBC = (() => {
         // no error, because a JSON document that is merely truncated is not a crash.
         const slice = pushSlice(text);
         exports.webc_data(slice.ptr, slice.len);
+        diag.seeded = true;
       }
     }
     if (exports.webc_start) {

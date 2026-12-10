@@ -77,6 +77,26 @@
     return WC_CAT(Name, _with)(nullptr);                                        \
   }
 
+// A `Vec` is a value: its fields are `.n` and `.at`, and every accessor takes its
+// address — `len(&v)`, `at(&v, i)`, `ref(&v, i)`. `v->n` compiles wherever a pointer
+// happens to be in scope and then reads whatever is there, so the loop gets a macro that
+// takes the address once and cannot be spelled the wrong way:
+//
+//   VEC_FOREACH(&todos, Todo, t) { … }          // t a pointer, in order
+//   VEC_FOREACH_I(&todos, Todo, t, i) { … }     // and the index, when it is the key
+//
+// Both are `nullptr`-safe: an empty vector has no storage, and a loop over nothing is not
+// an error.
+#define VEC_FOREACH(v_, Type_, it_)                                                   \
+  for (Type_ *it_ = (v_)->at; it_ && it_ < (v_)->at + (v_)->n; it_++)
+// The indexed form binds the element pointer in the outer `for` and derives the index from
+// it, so both names are declared where they live and neither shadows an `i` in the
+// enclosing scope. The inner `for` runs exactly once per element (`i_ = n` is what ends it),
+// which is how two declarations of different types share one loop without a block.
+#define VEC_FOREACH_I(v_, Type_, it_, i_)                                             \
+  for (Type_ *it_ = (v_)->at; it_ && it_ < (v_)->at + (v_)->n; it_++)                 \
+    for (i32 i_ = (i32)(it_ - (v_)->at); i_ < (i32)(v_)->n; i_ = (i32)(v_)->n)
+
 // The prefixed form: the vector's name and its accessors' prefix spelled apart, for a
 // vector whose accessors read better that way.
 #define WEBC_VEC_DEFINE(Name, prefix, Elem)                                    \

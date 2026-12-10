@@ -6,6 +6,27 @@
 //   * topological flush (effects run in graph-height order, not queue order)
 //   * per-graph runtimes so two SSR renders can interleave on one thread
 //   * scopes own nodes with dynamic capacity and dispose them deterministically
+//
+// ---------------------------------------------------------------- when a view runs
+//
+// A view runs once per action and once per deliverable live frame. Nothing else re-runs
+// it, and nothing has to ask: mutate a signal, call nothing, and the page updates. So
+// `mount()` is called once, in `client_main`, before the first render — a second mount is
+// an action that believed it had to re-render, and the client says so by name.
+//
+//   action      → mutate state → the view re-runs, automatically
+//   live frame  → the app's decoder writes state → the view re-runs, automatically
+//   mount()     → once per selector, in client_main
+//
+// Where a value lives follows from who writes it:
+//
+//   what it is                                   where it lives          who writes it
+//   a value the view draws and an action changes  state(T, name, init)    the action, set()
+//   a value only the view uses (a filter, draft)  a field of the ctx      the action, directly
+//   a value a live frame changes                  state, through its node the decoder
+//
+// A ctx field written from a frame callback draws nothing: no view runs to read it. That
+// is the one shape that looks right and is silently stale.
 #ifndef WEBC_REACT_H
 #define WEBC_REACT_H
 

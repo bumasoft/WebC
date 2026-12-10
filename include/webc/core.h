@@ -372,6 +372,35 @@ static inline Bytes buf_bytes(Buf *b) { return (Bytes){b ? b->p : nullptr, b ? b
 void  json_escape_into(Buf *b, str s); // quotes included, straight into a buffer
 size_t json_str_scan(const char *p, size_t n); // bytes copyable verbatim in a JSON string
 
+// ---------------------------------------------------------------- bounded queue
+//
+// A fixed-capacity ring of byte slots, for the one shape every protocol client writes by
+// hand: a socket that can be written from more than one place, a buffer that can fill, and
+// a `if (full) return;` that drops a request with no trace. `dropped` is the trace.
+//
+//   WOut { WRing q; } ;  wring_init(&q, 64, 4096);
+//   if (!wring_push(&q, frame, n)) …      // false = it did not fit, and `dropped` said so
+//   while ((n = wring_pop(&q, buf, sizeof buf)) > 0) write(fd, buf, (size_t)n);
+//
+// The first drop prints once per queue through wc_limit_once() — a budget that is silently
+// exceeded is the bug, and one line is enough to find it.
+typedef struct WRing {
+  u8 *buf;        // slots × cap bytes, one flat block
+  i32 cap;        // bytes per slot
+  i32 slots;
+  i32 head, tail; // monotonic; the length is tail - head
+  i32 dropped;
+} WRing;
+
+void wring_init(WRing *r, i32 slots, i32 cap);
+void wring_free(WRing *r);
+// push: false when it did not fit (n > cap - 4 is a drop, not a split).
+bool wring_push(WRing *r, const void *p, i32 n);
+// pop: bytes copied, 0 when the queue is empty.
+i32  wring_pop(WRing *r, void *p, i32 cap);
+static inline i32 wring_len(const WRing *r) { return r ? r->tail - r->head : 0; }
+static inline i32 wring_dropped(const WRing *r) { return r ? r->dropped : 0; }
+
 // ---------------------------------------------------------------- errors
 
 // Result(T, E) — errors are values, never exceptions (SPEC §4.2).
