@@ -149,6 +149,13 @@ Arena *wc_arena_swap(Arena *a);
 Arena *wc_arena_get(void);
 void *wc_alloc(size_t n);              // arena if bound, heap otherwise
 void *wc_alloc_zero(size_t n);
+// The same allocation with the one lifetime you can rely on: heap, freed by `wm_free`. The
+// object that outlives its request is the mistake this framework makes easiest — a book
+// allocated inside a create handler with `wc_alloc_zero` survives the handler and dies with
+// its arena, and the failure surfaces two requests later in somebody else's `strlen` (dx
+// spec 3.7). The safe spelling, so the dangerous one can be recognised in a diff.
+void *wc_alloc_owned(size_t n);
+void *wc_alloc_owned_zero(size_t n);
 char *wc_strndup(const char *s, size_t n);
 void  wc_free(void *p);
 
@@ -209,7 +216,14 @@ Text fmt_num_u(u64 v);
 Text fmt_money(double v);                       // "$…", rounded to the unit
 Text fmt_money_c(double v, const char *sym);     // the same with another symbol ("€", "")
 Text fmt_pct(double frac, int decimals);         // the fraction 0.0421 as "4.2%"
-Text fmt_compact(double v);                      // 1040 -> "1.04k", 2.5e6 -> "2.5M"
+Text fmt_compact(double v);
+// JavaScript's own spellings, for a value that has to look the same in a view and in the
+// browser half (a score, a price, a coordinate). `fmt_js_num` is ECMAScript Number::toString:
+// the shortest digits that round-trip, `1e+21` and `1e-7` thresholds, `NaN`, `Infinity` and
+// `0` for negative zero. `fmt_js_fixed` is `toFixed(n)`: exactly n decimals, halves away from
+// zero (`(0.25).toFixed(1)` is `"0.3"`; `printf("%.1f")` rounds to even and says `"0.2"`).
+Text fmt_js_num(double v);
+Text fmt_js_fixed(double v, int digits);                      // 1040 -> "1.04k", 2.5e6 -> "2.5M"
 
 Text  text_copy(const char *s);
 Text  persist(const char *s);
@@ -238,6 +252,13 @@ str  str_trim_left(str s);
 str  str_trim_right(str s);
 str  str_dup(Arena *a, str s);
 char *str_cstr(Arena *a, str s);        // NUL-terminated copy (arena or heap)
+
+// A `str` literal somewhere it has to be a *constant*: a static table, an array of option
+// names, a global default. `str_lit("m5")` is a compound literal — fine as a value, not a
+// constant expression — and the obvious `static const str O[] = {"mid", "opposite"}` reads as
+// four fields and fails with "incompatible pointer to integer conversion initializing
+// 'size_t'", which points at the string and not at the missing {.p, .n} (dx spec 3.3).
+#define WC_SLIT(s_) { (s_), sizeof(s_) - 1 }
 str  str_fmt(Arena *a, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 str  str_upper(Arena *a, str s);
 str  str_lower(Arena *a, str s);
@@ -259,6 +280,18 @@ str  str_from_i64(Arena *a, i64 v);
 #define WC_AS_STR(v_)                                                                              \
   _Generic((v_), char *: wc_as_str_ptr, const char *: wc_as_str_ptr, int: wc_as_str_num,            \
            long: wc_as_str_num, long long: wc_as_str_num, default: wc_as_str_str)((v_))
+
+// The pair, named after the types rather than after the direction: `WC_STR(x)` is "the
+// bytes of x", `WC_TEXT(x)` is "the C string of x", and both take either type. WC_AS_STR
+// errors in one direction only — `initializing 'Text' with an expression of incompatible
+// type 'str'` names neither the fix nor the other door, and ~20 of those in one pass of
+// client code is what this is for (dx spec 3.2). WC_AS_STR stays as the older spelling.
+[[maybe_unused]] static inline str wc_text_as_str(const char *p) { return str_lit(p); }
+[[maybe_unused]] static inline const char *wc_str_as_text(str s) { return s.p ? s.p : ""; }
+#define WC_STR(v_)                                                                                 \
+  _Generic((v_), char *: wc_text_as_str, const char *: wc_text_as_str, default: wc_as_str_str)((v_))
+#define WC_TEXT(v_)                                                                                \
+  _Generic((v_), str: wc_str_as_text, default: wc_str_as_text)((v_))
 
 // Splitting and joining, because every app hand-rolls them and the hand-rolled form
 // underflows: `rest.n -= at + 1` with `at == rest.n` wraps to SIZE_MAX and the next
@@ -331,6 +364,11 @@ void  buf_vprintf(Buf *b, const char *fmt, va_list ap);
 str   buf_str(Buf *b);
 char *buf_cstr(Buf *b);
 void  buf_reset(Buf *b);
+// The two views a codec wants: a buffer is `char *`, a wire format is bytes. Reading one as
+// the other is 48 pointer-sign warnings in a protobuf codec that is otherwise correct (dx
+// spec 3.6) — these say which one the callee expects, without a cast at the call site.
+static inline str buf_view(const Buf *b) { return (str){b ? b->p : nullptr, b ? b->n : 0}; }
+static inline Bytes buf_bytes(Buf *b) { return (Bytes){b ? b->p : nullptr, b ? b->n : 0}; }
 void  json_escape_into(Buf *b, str s); // quotes included, straight into a buffer
 size_t json_str_scan(const char *p, size_t n); // bytes copyable verbatim in a JSON string
 

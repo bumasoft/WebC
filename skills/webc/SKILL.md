@@ -40,7 +40,7 @@ answer to "did I break it" is `webc check`, not a guess.
 ```sh
 webc check --json      # {ok, steps:[{name, ok, skipped, output}]}
 webc explain --project # the engine's diagnosis of the sources, no build
-webc test --filter=x   # one suite; --test=y one test by name; --watch reruns on save
+webc test x            # one suite (same as --filter=x); --test=y one test; --watch
 webc routes            # every route, with the file, line and view it returns
 webc migrate diff      # what the models say the tables are missing, as additive SQL
 webc scaffold Post     # list/form/save/delete + a test, from the model, as code you own
@@ -240,8 +240,42 @@ TEST_MAIN()
   you mix them up.
 - **`fmt()` is scoped.** A string that goes into a struct which outlives the request needs
   `persist()` — and the review rule is "if it is stored, name the scope it belongs to".
+- **`webc check` compares your models with your *migrations*, not just with a scratch table.**
+  `no such table` or `missing column` means `webc migrate diff --write`; `"allow_schema_drift":
+  true` is only for a database that is deliberately ahead. A source that does not compile no
+  longer stops `webc test`: the suites that needed it say `blocked by src/foo.c`, the rest
+  still report, and the run exits non-zero.
 - **The lint table is not advice.** `references/traps.md` is generated from the gate:
   forty-six retired spellings, each with the sentence to write instead.
+
+## The five silent failures
+
+These compile, run, and do the wrong thing. They are worth memorising because nothing in the
+toolchain will tell you — the symptom appears hundreds of lines away, usually as a page that
+looks almost right.
+
+1. **A child in the same slot is patched in place, whatever shape it is.** Siblings match by
+   position, so `<div class="empty">` turning into `<div class="card">` keeps the
+   placeholder's node and renders the card empty. Key the children (`for_each(p, vec, key)`)
+   or give each branch its own element. In a dev build the framework names the element it
+   happened to, once per shape pair — read that line.
+2. **A form control's state is a property, not an attribute.** `checked`, `indeterminate`,
+   `value` and `selectedIndex` do not travel through `setAttribute`: the browser's dirty flag
+   pins `.checked` after any script write, and `checked=""` reads as *off*. Use `checked(on)`,
+   `indeterminate(on)`, and `attr_b("aria-expanded", on)` for attributes that only mean
+   something by existing (`attr("x", false)` writes `x="false"`, which is present).
+3. **`js()` in an action runs before that action's render.** Anything you write to the DOM
+   there is overwritten a moment later by the render you have not asked for yet. Use
+   `after_patch("focus", "#sel")` when the call must land *after* the patch.
+4. **`js_str()` is a C string; `js_value(r)->s` is the slice.** The slice is not
+   NUL-terminated, so `str_eq` and `printf("%s")` on it read past the value.
+5. **`classes()` takes strings of any type now, but it is still a vararg.** A `str` works (it
+   becomes a `Text`); a `NULL` in the middle still truncates the list, and an absent class is
+   the *empty string*, not `NULL`.
+
+A sixth, if the fifth feels like cheating: **a stream write that misses its deadline closes
+the stream** (2 s, `WEBC_STREAM_WRITE_MS`). A pump that ignores the `false` return parks a
+worker on a dead tab and the engine stalls at `inflight=1`.
 
 ## When something is wrong
 
@@ -251,7 +285,7 @@ webc explain --project  # the engine's diagnosis over the sources (no build)
 webc lint -v            # the retired spelling, the line, and what to write instead
 webc doctor             # toolchain: clang, c23, sqlite3, wasi-sdk, library
 webc routes             # what is actually registered (a route the view never returns?)
-webc test --filter=x    # one suite
+webc test x             # one suite (or --filter=x)
 ```
 
 `webc explain` is the answer to "the compiler said `use of undeclared identifier 'view_Nope'`

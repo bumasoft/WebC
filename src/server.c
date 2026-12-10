@@ -435,15 +435,54 @@ static bool write_head(Conn *c, WServer *srv, Request *req, Response *res, size_
   return conn_write_str(c, buf_str(&h));
 }
 
+// A stream write gets a deadline of its own: two seconds by default, `WEBC_STREAM_WRITE_MS` to
+// change it. An ordinary response may park 30 s on a slow reader because a slow reader will
+// eventually read; a stream's peer is a browser tab that may already be gone, and the keepalive
+// retried the same 30 s park every 15 s. Five tabs navigated away mid-stream took a real engine
+// down to `server stalled served=122 inflight=1` (dx spec 3.20). A write that misses this
+// deadline ends the stream: the pump sees `false`, the room drops one subscriber, the worker
+// comes back.
+static i64 g_stream_write_ms;
+
+i64 wc_stream_write_ms(void) {
+  if (g_stream_write_ms > 0) return g_stream_write_ms;
+  const char *env = getenv("WEBC_STREAM_WRITE_MS");
+  i64 ms = env && *env ? atoll(env) : 2000;
+  g_stream_write_ms = ms > 0 ? ms : 2000;
+  return g_stream_write_ms;
+}
+
+void wc_stream_write_ms_set(i64 ms) { g_stream_write_ms = ms > 0 ? ms : 2000; }
+
+static _Atomic i64 g_stream_stalls; // timed-out stream writes, readable from a test
+
+i64 wc_stream_stalls(void) { return atomic_load(&g_stream_stalls); }
+
+static bool stream_write(i32 fd, str s) {
+  if (!s.p || s.n == 0) return true;
+  if (wfd_write_deadline(fd, s.p, s.n, (i64)wc_time_ms() + wc_stream_write_ms()) == (i64)s.n)
+    return true;
+  i64 n = atomic_fetch_add(&g_stream_stalls, 1) + 1;
+  static atomic_bool logged;
+  if (!atomic_exchange(&logged, true)) {
+    char why[192];
+    snprintf(why, sizeof why,
+             "stream write timed out after %lld ms; the stream is closed and its worker is free "
+             "(%lld so far)",
+             (long long)wc_stream_write_ms(), (long long)n);
+    log_write(LOG_WARN, why, nullptr, 0);
+  }
+  return false;
+}
+
 bool webc_stream_write(Response *r, str bytes) {
   if (!r || r->sock <= 0) return false;
   if (bytes.n == 0) return true;
   char hdr[32];
   int n = snprintf(hdr, sizeof hdr, "%zx\r\n", bytes.n);
-  Conn c = {.fd = r->sock};
-  if (!conn_write_str(&c, (str){hdr, (size_t)n})) return false;
-  if (!conn_write_str(&c, bytes)) return false;
-  return conn_write_str(&c, str_lit("\r\n"));
+  if (!stream_write(r->sock, (str){hdr, (size_t)n})) return false;
+  if (!stream_write(r->sock, bytes)) return false;
+  return stream_write(r->sock, str_lit("\r\n"));
 }
 
 // A websocket or an SSE stream is *supposed* to stay open: it is the client holding

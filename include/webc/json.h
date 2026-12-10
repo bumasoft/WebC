@@ -115,6 +115,11 @@ typedef struct JParse {
   WErr  e;
 } JParse;
 
+// The inverse of `json_parse` on the writer's terms: key order, array order and number
+// spelling are the tree's, and strings are escaped by the same emitter `jw_str` uses.
+// A `nullptr` tree is the empty `str` (nothing to say, not the text `null`).
+str json_encode_val(Arena *a, JVal *v);
+
 // Depth-bounded: untrusted input cannot blow the stack (SPEC §11).
 JParse json_parse(Arena *a, str text);
 JParse json_parse_depth(Arena *a, str text, int max_depth);

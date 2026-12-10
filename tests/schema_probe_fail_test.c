@@ -13,6 +13,12 @@
 // registry whose models cannot round-trip.
 #include <webc/test.h>
 
+// A model whose table the migrations wrote without one of its columns: 3.24's second shape.
+// It is the only model here that round-trips, so it does not disturb the failure below —
+// and it is declared first on purpose: the report walks the registry by index, and a model
+// at the end of it is the one that half of the gate has been known to skip.
+WEBC_MODEL(ProbeStale, (id, i64, .pk = true), (keep, Text), (added_later, Text))
+
 // Two models, one table, the same app-assigned key: the second insert collides with
 // the first on the shared table's primary key. The probe must report the failure.
 WEBC_MODEL(ProbeClashA, (user_id, i64, .pk = true, .no_auto = true),
@@ -52,5 +58,31 @@ TEST(the_probe_fails_hard_when_a_round_trip_is_broken) {
   // The probe must fail. (The 0.2 and 0.3 arms need the insert path itself to
   // misbehave; schema_probe_test.c carries their honest equivalents.)
   ASSERT_FALSE(webc_schema_probe());
+}
+
+TEST(a_table_that_exists_with_a_column_missing_is_not_green) {
+  // 3.24's second shape: the table is there but a model field has no column. This is the
+  // `aw_trades: missing column `stopSource`` half of the gate, and it is what a database
+  // that predates a migration looks like — the probe cannot see it either, because it
+  // creates the table from the model, and the model always has every field.
+  Arena *a = arena_new(16384);
+  WDB *db = db_open("sqlite::memory:");
+  ASSERT_NOT_NULL((void *)db);
+  if (!db) return;
+  // every other model's table, exactly as a migration would have written it, so the only
+  // thing wrong with this database is the one column
+  ASSERT_TRUE(db_exec_sql(db, "create table probe_clash (user_id integer primary key, note text)").ok);
+  ASSERT_TRUE(db_exec_sql(db, "create table probe_keyed (id integer primary key, note text)").ok);
+  // the table a migration wrote before the model gained a column
+  ASSERT_TRUE(db_exec_sql(db, "create table probe_stales (id integer primary key, keep text)").ok);
+  // the predicate the drift gate asks, against tables the migrations — not the models —
+  // built: `added_later` is in the model and not in the table
+  ASSERT_FALSE(webc_schema_report(db, stdout));
+  // …and with the column added the same handle answers yes, so the failure above was the
+  // column and not the database
+  ASSERT_TRUE(db_exec_sql(db, "alter table probe_stales add column added_later text").ok);
+  ASSERT_TRUE(webc_schema_report(db, stdout));
+  db_close(db);
+  arena_destroy(a);
 }
 TEST_MAIN()

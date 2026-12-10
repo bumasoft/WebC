@@ -622,6 +622,57 @@ batch; `WebC.dispatch(name[, event])` fires the action a view named with `named(
 with the context the listener was attached with. Both are for the click that does not
 come from the DOM — a keyboard shortcut, a voice command, another script.
 
+**`js_str` is a C string.** A `WJs` holds its text as a slice into the decoded payload, so
+`js_str(r, "untitled")` used to hand back a pointer with no terminator: `str_eq` on it read
+past the value, `printf("%s")` on it printed whatever followed, and both compiled. It now
+returns a NUL-terminated copy in the current arena and the slice form is still there as
+`js_value(r)->s`. The two differ in cost, not in meaning: a copy for the C string, no copy
+for the span.
+
+**`js()` inside an action runs before that action's render.** The patch batch is the last
+thing an action produces, so a DOM write from an action body was overwritten a moment later
+by the render it had not yet asked for — the classic case is a `checked` you set and watched
+go back. `after_patch()` runs the same call one render later:
+
+```c
+action(pick) {
+  set(choice, i);                       // the render this changes is queued
+  after_patch("focus", "#choice");      // and this runs after its patch lands
+}
+```
+
+`after_patch(path, …)` takes the same arguments and `_Generic` dispatch as `js()`, and up to
+`WC_JS_AFTER_MAX` (16) queued calls per drain; `WC_AFTER1(…WC_AFTER4)` are the named hoists
+for the calls that need C variables of their own. The queue drains when the batch is written,
+and a deferred call that queues another gets a few further rounds (8), not a cycle. Anything
+that must survive longer than the drain belongs in a signal.
+
+**A hooked click no longer cancels the browser's own behaviour** unless it is a control the
+app clearly owns. The bridge used to `preventDefault()` every click event it dispatched, which
+is right for `<a href>` (the app does the navigation) and wrong for everything a browser
+activates *after* the click handler: a `<label>` around a checkbox toggles it, `summary`
+opens a `details`, `option` selects in a `select`, and taking those over left a hooked
+checkbox that never ticked. The decision is per event target now — `label`, `summary`,
+`option`, `select` and a self-driven `input` (`checkbox`, `radio`) keep their default; `a`,
+`button` and everything else is the app's.
+
+**The address the module was loaded from is readable, and `?token=` is not `?csrf_token=`.**
+A client that has to re-read its own query string (a page open with `?token=…` that must keep
+it across a `pushState`, a dev harness with flags) had to write the parse again:
+
+```c
+str q = self_search();                       // "?token=aw-local", or ""
+str h = self_hash();                         // "#frag", or ""
+set_search(WC_STR(q));                       // history.replaceState, no navigation
+str token = query_param("token", str_lit(""));   // decoded, whole-name match, "" default
+```
+
+`query_param` matches the *whole* name — a hand-written `strstr(q, "token=")` on
+`?csrf_token=…` reads the wrong value, and that is a security bug in the app, not a style
+one — percent-decodes (`%2F` is `/`, `+` is a space) and takes the query with or without its
+leading `?`. `query_param_in(q, name, dflt)` is the same parse against a string the app
+already has, for a URL read out of a header or a cookie.
+
 The low-level form is still there and still the ABI: `js_call(path, args_json)` returns
 JSON text, and `js_get_str`/`js_get_bool` keep their defaults. On a server build every
 call answers "undefined" and `js_available()` is `false`, so one file can be both halves.
@@ -743,6 +794,13 @@ ARIA threaded: `switch_(hook, on, label)`, `seg(hook, on, label, count?)`,
 `classes("row", cond ? "sel" : NULL)` for conditional class names without a format
 string. Opt-in include, markup only.
 
+`classes` is the one markup helper whose arguments are *not* checked by the compiler: it is
+a C vararg, so `classes("chip", s)` with a `str` `s` used to compile and reach the attribute
+as the struct's own bytes — `class="chip \uFFFD\x15\x01"`, a wrong page and no error
+anywhere. Each argument is now dispatched on its type first (`str` becomes a `Text`, which a
+render has an arena for; a `Text`, a literal and a `NULL` pass unchanged), so the only way to
+get a class list wrong is to pass something that is not a string at all.
+
 **The browser half, tested without a browser** — `#include <webc/client_test.h>`:
 `CLIENT_TEST`, `client_dispatch("row", "click")` (the view must have rendered once),
 `client_press("meta+k")`, `client_type("dest", "LHR")`, and `EXPECT_SIGNAL(live, 1)`.
@@ -802,14 +860,26 @@ is relative to the file that writes it.
 | `database` | string | a URL: `sqlite:./data/dev.db`, `postgres://…` |
 | `migrations` | string | the migrations directory (default `./migrations`); handed to the binary as `WEBC_MIGRATIONS` |
 | `port` | number | the port `webc dev` serves on |
-| `cflags`, `ldflags` | string | extra compiler / linker flags, space separated |
+| `cflags`, `ldflags` | string | extra compiler / linker flags, space separated (they come *after* the framework's own, so a `-Wno-error=` here wins — see below) |
 | `server`, `shared`, `client` | list | the three file sets — one path, one set; a path may name a file in any folder |
 | `dev` | object | `port` (the reload socket), `connect` (origins to proxy: one string or a list) |
 | `boot` | object | the page shell: `title`, `lang`, `icon`, `css`, `el`, `portal`, `data`, `wasm`, `hydrate`, `inline`, `html` |
 | `csp` | object | the Content-Security-Policy: `img_src` (a list, default `'self' data:`), `script_src` (a list, default `'self'` + the page's nonce), `no_default` (the app writes the header itself) |
 | `not_found` | string | an HTML file a browser gets for a URL nobody routed, e.g. `public/404.html` |
+| `allow_schema_drift` | bool | let `webc check`'s schema stage pass when the database is deliberately ahead of the models (§9b) |
 | `lint` | object | `exempt`: up to 16 path suffixes `webc lint --all` leaves alone (§13g) |
 
+
+**The warning that catches a silent initialiser is an error, on purpose.** App sources are
+compiled with `-Wmissing-field-initializers -Werror=missing-field-initializers`, because the
+initialiser it catches is the one that has cost the most: a designated initialiser that leaves
+a `str` field out (`(AwResult){ .message = fmt(…) }` — the `.p`/`.n` stay zero, and the string
+reads as empty) compiles clean and fails a long way from where it was written. `cflags` comes
+last on the command line, so an app that genuinely wants the warning rather than the error says
+`"cflags": "-Wno-error=missing-field-initializers"`, and `webc doctor` prints which of the two
+policies is in force (`warnings  a partial initializer is an error …`). A `-w` in `cflags`
+relaxes it too, and is also visible there — that is the point of the line: the one report whose
+job is "what is my build" should not leave a decision invisible.
 
 
 The default for a URL nobody routed is `404` with a flat JSON error — right for an API, wrong

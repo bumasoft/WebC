@@ -256,8 +256,16 @@ static void model_add(WFacts *F, i32 fi, const WSrc *s, const WRegion *r, bool i
       f.required = strstr(q, ".required") != nullptr;
       f.unique = strstr(q, ".unique") != nullptr;
       f.not_null = strstr(q, ".not_null") != nullptr;
+      // `.sql = "name"`: the column is not spelled like the field. The schema gate
+      // compares columns, so the override has to be a fact here and not a fact only
+      // the running app knows.
+      const char *sq = strstr(q, ".sql");
+      const char *lit = sq ? strchr(sq, '"') : nullptr;
+      const char *fin = lit ? strchr(lit + 1, '"') : nullptr;
+      if (lit && fin && fin > lit + 1) f.sql = dup(F->a, lit + 1, (size_t)(fin - lit - 1));
     }
     if (!f.kind) f.kind = dup(F->a, "?", 1);
+    if (!f.sql) f.sql = f.name;
     if (m.nf == capf) {
       i32 ncap = capf ? capf * 2 : 8;
       WFld *q = arena_alloc(F->a, sizeof(WFld) * (size_t)ncap);
@@ -312,9 +320,36 @@ static void extract(WFacts *F, i32 fi, const WSrc *s, const WScan *sc) {
   for (i32 i = 0; i < sc->n; i++) {
     const WRegion *r = &sc->reg[i];
     const char *mn = r->macro->name;
-    if (!strcmp(mn, "WEBC_MODEL") || !strcmp(mn, "WEBC_MODEL_TABLE") ||
-        !strcmp(mn, "WEBC_MODEL_ROUTE")) {
+    if (!strcmp(mn, "WEBC_MODEL") || !strcmp(mn, "WEBC_MODEL_ROUTE")) {
       model_add(F, fi, s, r, false);
+      continue;
+    }
+    if (!strcmp(mn, "WEBC_MODEL_TABLE")) {
+      // A table name is a second declaration about a model, not a second model: it was
+      // indexed as one (a duplicate with no fields) and the name it carries was thrown
+      // away, so `webc check` compared the model's columns against the plural it does not
+      // use. Attach it to the model; if the model's file has not been read yet, keep it
+      // until it is.
+      const WTok *mt = ident_in(s, r->arg[0].begin, r->arg[0].end, 0);
+      u32 tb, te;
+      if (mt && r->nargs >= 2 && str_inner(s, &r->arg[1], &tb, &te)) {
+        char *table = dup(F->a, s->text + tb, te - tb);
+        WMod *m = facts_model(F, s->text + mt->off, mt->len);
+        if (m) {
+          m->table = table;
+        } else {
+          if (F->ntn == F->captn) {
+            i32 ncap = F->captn ? F->captn * 2 : 8;
+            WTablename *q = arena_alloc(F->a, sizeof(WTablename) * (size_t)ncap);
+            if (F->tn) memcpy(q, F->tn, sizeof(WTablename) * (size_t)F->ntn);
+            F->tn = q;
+            F->captn = ncap;
+          }
+          F->tn[F->ntn++] = (WTablename){dup(F->a, s->text + mt->off, mt->len), table};
+        }
+      } else {
+        model_add(F, fi, s, r, false); // not a literal: nothing to read, keep the model
+      }
       continue;
     }
     if (!strcmp(mn, "WEBC_MODEL_INTERNAL")) {
@@ -705,6 +740,17 @@ static void load_project(WFacts *F, const char *root) {
   arena_destroy(a);
 }
 
+// `WEBC_MODEL_TABLE` declarations whose model the walk had not reached yet. Run again
+// after a refresh: a re-indexed model starts with no table, and the declaration that
+// names it may live in another file.
+static void resolve_tables(WFacts *F) {
+  for (i32 i = 0; i < F->ntn; i++) {
+    WTablename *t = &F->tn[i];
+    WMod *m = facts_model(F, t->model, strlen(t->model));
+    if (m && !m->table) m->table = t->table;
+  }
+}
+
 WFacts *facts_new(Arena *a, const char *root) {
   WFacts *F = (WFacts *)arena_zalloc(a, sizeof(WFacts));
   F->a = a;
@@ -763,6 +809,7 @@ WFacts *facts_new(Arena *a, const char *root) {
     if (text.n) index_file(F, i, text);
     arena_destroy(tmp);
   }
+  resolve_tables(F);
   return F;
 }
 
@@ -818,6 +865,7 @@ void facts_refresh(WFacts *F, const char *path, str text) {
   F->nenum = w;
   F->file[fi].nmods = 0;
   index_file(F, fi, text);
+  resolve_tables(F);
 }
 
 // ---------------------------------------------------------------- lookups

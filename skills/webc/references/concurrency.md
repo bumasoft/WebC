@@ -60,7 +60,27 @@ the spec are all spelled out in `task.h` (`mutex_lock`, `rwlock_rlock`, `once_do
 `waitgroup_wait`, `Chan(T)`/`chan_new`/`chan_send`/`chan_recv`).
 
 **Stack size** is 256 KiB per task and not configurable at run time. There is no
-guard page (see [limits](#limits)); a runaway recursion faults instead of being
-diagnosed.
+guard page (see [limits](#limits)); a runaway recursion faults instead of being diagnosed.
+256 KiB is generous for a handler and *not* generous for a local array: `char buf[512 * 1024]`
+on the stack of a task is the same fault with no recursion in sight, and the number that
+matters is the one in the frame, not in the heap. Keep anything past a few kilobytes in the
+arena (`fmt`, a `Buf`) or on the heap (`wc_alloc_owned`) — and if a frame does overflow, the
+fault address in the crash is *near* the stack base rather than far from any allocation, which
+is the clue that it is a stack and not a heap bug.
+
+**Two preprocessor names are the framework's, and both can collide with a system header.**
+`select(...)` is a statement macro (§6) and libc has `select(2)`; `bind(...)` wires a signal
+and `<sys/socket.h>` has `bind(2)`. Include the system header first — `<webc/…>` is meant to
+come last — or define `WEBC_NO_SELECT_MACRO`/use `select_wait` directly. The error when the
+order is wrong is a parse error inside the system prototype, which names neither header.
+
+**A channel knows its element size, and the typed verbs check it.** `chan_new(T, cap)` records
+`sizeof T`; `chan_send(ch, v)` and `chan_recv(ch, out)` pass that size to
+`wchan_send_typed`/`wchan_recv_typed`, which panic by name when a channel of `i64` is handed
+the address of an `i32` (`chan_send of a 4-byte value on an 8-byte channel`) instead of
+copying four bytes of an eight-byte slot. The untyped `wchan_send(c, &v)` is still there for
+the framework's own internals and takes no size at all, so a hand-rolled send has no check to
+make: `chan_new`/`chan_send` is the spelling, and `WEBC_CHAN_DEFINE(Name, prefix, T)` declares
+the typed pair for a type that has no macro yet.
 
 ---

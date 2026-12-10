@@ -596,3 +596,55 @@ str json_as_str(JVal *v) {
   if (v->kind == J_STR) return v->s;
   return (str){"", 0};
 }
+
+// ---------------------------------------------------------------- tree → text
+
+// The inverse of `json_parse`, and it goes through the same writer rather than a second
+// escaper: two emitters would drift, and the one that drifts is the one nobody reads.
+// Key order is the parser's order because `keys[i]` and `items[i]` are already parallel.
+static bool jv_write(JsonWriter *w, JVal *v) {
+  if (!v) {
+    // A hand-built tree can leave a slot empty. `null` is what every `json_as_*` already
+    // reports for such a slot, and writing it beats dereferencing the slot.
+    jw_null(w);
+    return !w->failed;
+  }
+  switch (v->kind) {
+  case J_NULL: jw_null(w); return !w->failed;
+  case J_BOOL: jw_bool(w, v->b); return !w->failed;
+  // The spelling is the reader's: `is_int` says the literal fit an i64, so it is written
+  // back as that integer instead of through a double that cannot hold it.
+  case J_NUM:
+    if (v->is_int)
+      jw_i64(w, v->inum);
+    else
+      jw_f64(w, v->num);
+    return !w->failed;
+  case J_STR: jw_str(w, v->s); return !w->failed;
+  case J_ARR:
+    jw_arr_begin(w);
+    for (i32 i = 0; i < v->n && !w->failed; i++)
+      if (!jv_write(w, v->items[i])) return false;
+    jw_arr_end(w);
+    return !w->failed;
+  case J_OBJ:
+    jw_obj_begin(w);
+    for (i32 i = 0; i < v->n && !w->failed; i++) {
+      jw_key_str(w, v->keys[i]);
+      if (!jv_write(w, v->items[i])) return false;
+    }
+    jw_obj_end(w);
+    return !w->failed;
+  }
+  return false;
+}
+
+str json_encode_val(Arena *a, JVal *v) {
+  JsonWriter w;
+  jw_init(&w, a, 256);
+  // A tree deeper than the writer's bound has no text: the truncated document would parse
+  // into a *different* value, which is the silent corruption the writer's `failed` exists
+  // to prevent. An empty str is not valid JSON, so no caller can mistake it for one.
+  if (!v || !jv_write(&w, v)) return (str){"", 0};
+  return jw_finish(&w);
+}

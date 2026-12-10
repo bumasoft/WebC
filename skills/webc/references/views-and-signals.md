@@ -793,7 +793,9 @@ static void view(WBuild *b, void *ctx) {
 ```
 
 - `el("tag") { ... }` opens an element with a cleanup-linked builder.
-- **`text()`**: one argument is a *value*, two or more are a format.
+- **`text()`**: one argument is a *value*, two or more are a format — up to **twelve**, and
+  past that it is a compile error that says so rather than a silent truncation (a view that
+  needs more should build the row in a loop, or `fmt()` first and pass one value).
   `text(story->title)` prints the title; `text("%s/%d", a, b)` formats. The count is the
   whole distinction and it is decided at compile time, because a rule that treats every first
   argument as a format turns `text("100% organic")` into `1000rganic` and
@@ -803,7 +805,20 @@ static void view(WBuild *b, void *ctx) {
   `attr("width", 640)`, `attr_i("n", i)`, `class_("card lead")`, `style("width:50%")`,
   `id_("reader")`, `href(url)`, `src(path)`, `alt(t)`, `title_(t)`, `role(r)`, `rel(r)`,
   `lang(l)`, `target(t)`, `value_(v)`, `name(n)`, `placeholder(p)`, `type_(t)`,
-  `required()`, `checked(on)`, `disabled(on)`.
+  `required()`, `checked(on)`, `indeterminate(on)`, `disabled(on)`, `selected(on)`,
+  `attr_b("aria-expanded", on)`, `value_(v)`.
+
+  **Three of those are not attributes.** `checked`, `indeterminate`, `value` (as a form
+  state) and `selectedIndex` are DOM *properties*, and an attribute cannot set them: the
+  browser's own dirty flag pins `.checked` after script writes it, so a patch stream made of
+  `setAttribute` calls is silently stale from the second interaction onward, and
+  `checked(true)` used to render `checked=""` which the applier read as *off*. The render
+  writes the property, the first paint still emits the real `checked` attribute (so SSR HTML
+  is a correct starting state), and a render that stops writing one writes it back. `disabled`,
+  `selected` and `required` stay attributes, because those *are* the DOM's own state.
+  `attr_b` is the present-when-true/absent-when-false attribute for everything that only
+  means something by existing (`aria-expanded`, `hidden`, `open`): `attr("x", false)` writes
+  `x="false"`, which is present and reads as true to every ARIA consumer.
   A style is a declaration list, never a format: `%` in `width:50%` is a value.
   Each of the formatted ones has a `_fmt` companion that formats for you:
   `class_fmt("row row-%d", i)`, `style_fmt("--cols:%d", n)`, `attr_fmt("data-id", "%d", id)`,
@@ -874,6 +889,27 @@ static void view(WBuild *b, void *ctx) {
   `for_each_ptr` is the same iteration with no keyed scopes at all.
 - `page(View, ctx)` renders HTML with `data-wc` / `data-on-*` anchors; the bridge adopts
   those nodes on the client without creating any.
+- **A child in the same slot is patched in place, whatever shape it is.** Siblings are matched
+  by position, so a placeholder that turns into content — `<div class="empty">` becoming
+  `<div class="card">` when the first row arrives — keeps the *placeholder's* node: its
+  classes change, its children are matched against the placeholder's (usually none), and the
+  card renders empty with nothing in the console. There is no error to raise, because from
+  the stream's point of view a patch is a patch; what the framework can do is say which
+  element it happened to, in development, once per (was, now) pair:
+
+  ```
+  [webc] <div.empty> became <div.card> inside #grid and the old node was patched in place —
+         children are matched by position, so a placeholder that turns into content keeps the
+         placeholder's node. Key the children with for_each(p, vec, key), or give each
+         branch its own element
+  ```
+
+  Two ways to make it right: give the branch its own element (`if (n) { el("div"){...} }
+  else { el("div"){...} }` at the *same* level is the trap — wrap each side, or key it), or
+  render the collection with `for_each`, where the key decides identity and a row is never
+  patched into another row's slot. The report fires only when the first class token **and**
+  the children both changed, so a modifier on the same kind of element (`card` → `card
+  selected`) says nothing.
 
 
 A view that shows a number has three small problems and no good place to solve them: the
@@ -894,6 +930,28 @@ All five return `Text` — a string that lives as long as the current scope, lik
 so they nest in `class_fmt`, `attr_fmt`, `href_fmt` and each other, and none of them
 allocates heap. `fmt_pct` takes a *fraction*: `0.0421` is `4.2%`, and the one caller that
 had it backwards is now a compile-time-looking mistake instead of a page that says 0%.
+
+**A number that has to look the same in both halves is `fmt_js_num`.** A view and the
+browser half of the same app print the same score, price or coordinate, and `%g`, `%.17g` and
+`%.1f` are not the language the browser half is written in — they say `1.0000000000000000e+00`,
+`nan` and `0.2` where JavaScript says `1`, `NaN` and (for `toFixed`) `0.3`:
+
+```c
+text(fmt_js_num(1.0 / 3.0));      // "0.3333333333333333"  — the shortest digits that round-trip
+text(fmt_js_num(1e21));           // "1e+21"               — the exponential threshold is JS's
+text(fmt_js_num(1e-7));           // "1e-7"
+text(fmt_js_fixed(2.675, 2));     // "2.67"                — the double is 2.67499999…, and so is JS's
+text(fmt_js_fixed(0.25, 1));      // "0.3"                 — halves away from zero, not to even
+```
+
+`fmt_js_num` is ECMAScript `Number::toString`: the shortest digit string that parses back to
+the same double, `1e+21` and `1e-7` as the ends of the fixed range, `NaN`/`Infinity`/
+`-Infinity`, and `0` for negative zero. `fmt_js_fixed(v, d)` is `toFixed(d)`: exactly `d`
+decimals, rounded on the value's exact decimal expansion (so `9.995` and `1.005` come out
+`9.99` and `1.00`, as they do in the browser, rather than the `10.00` and `1.01` a multiply
+and a round would give). Both are checked against a table generated from Node
+(`tests/fixtures/js-num.jsonl`, one line per `String(n)`/`toFixed(d)` with the double's exact
+bits), so the answers are the language's and not this framework's opinion of them.
 
 An attribute that is a *list* of numbers — `points`, `d`, `stroke-dasharray` — is built with
 a string builder instead of six `snprintf` calls into a scratch buffer:
@@ -1500,12 +1558,35 @@ name, focus that moves into it after the batch, and a way out that does not need
 `overlay_esc(close_action)` is the Escape key. `drawer` is the same contract with another
 class, because where the box sits is a stylesheet's business.
 
+**The overlay owns its own DOM.** `dialog()` renders `<dialog class="dialog">` (and `drawer`
+another class) inside a `.scrim`, and those class names are the contract: a stylesheet written
+for `#modal .panel` will find nothing to style, and the result is a working dialog that looks
+like unstyled HTML. If your CSS already describes a modal, write that markup yourself and
+toggle a class — `dialog()` is for the app that has no modal styling yet, and the way to use
+it is to style `.dialog`/`.scrim` (or pass a class through `O`), not to expect your own names.
+
 The backdrop and the panel are **siblings**, not parent and child. A scrim that wraps the
 panel cannot tell a click outside from a click inside — the bridge gives every event in a
 hook's subtree to that hook — so a `<form>` inside a dialog submitted nothing and closed the
 dialog instead. The backdrop carries the close hook; the panel carries an `id` (the focus
 target) and no hook at all, which makes it a boundary. `examples/board`'s new-card dialog is
 the case that found it.
+
+**A `<select>` whose options come from a table.** The option list and the default are the two
+places a hand-written select goes wrong — the value is a number, the label is text, and the
+default has to *mark* the option rather than be spelled as a value:
+
+```c
+WC_STRLIST(TIMEFRAMES, "m5", "m15", "h1", "d1");        // the table, one line (§2)
+for (i32 i = 0; i < TIMEFRAMES.n; i++)
+  el("option") { attr("value", TIMEFRAMES.at[i]); attr_b("selected", str_eq(TIMEFRAMES.at[i], def));
+                 text(WC_STR(TIMEFRAMES.at[i])); }
+```
+
+`attr_b("selected", …)` is the present-when-true attribute: a select reads *presence*, and
+`attr("selected", false)` writes `selected="false"` — present, and therefore selected. The same
+shape is what an enum default needs: compare the option to the default with `str_eq` and let
+`attr_b` do the writing.
 
 **`form`** — the form drawn from the model that validates it. `form_fields(&f)` walks the
 model, so the input's kind, its bounds, its label and its error all come from one
@@ -1582,9 +1663,17 @@ live_broadcast("board", key, doc);             // in the handler, after the writ
 GET("/sse/board/:id") { return live_join("board", path("id"), doc, "doc"); }
 
 // client: the same room, through the store that already exists
-action(ready) { live_connect("/sse/board/7", "doc", on_doc); }
+client_main { live_connect("/sse/board/7", "doc", on_doc); }   // declares the link
+action(ready) { live_open(); }                                 // subscribes, after the page's data
 live_presence(&here);                          // the head count lands in a signal
 ```
+
+`live_connect` declares a link and `live_open` subscribes it: two calls, and only the first ends
+in a comment. Declaring without opening is a room that never starts — no request, no console
+error, nothing to see — which is why `webc check` notes the omission and the glue warns once,
+after the first user event (when the ready slots have already fired). The canonical order is
+`live_connect()` in `client_main`, because it is a declaration, and `live_open()` from
+`on_ready`, so the stream starts after the page's own data rather than racing it.
 
 `live_join` streams: the seed first (so a tab that opens late is never blank), then a
 presence frame per head-count change, then one document frame per change, and a comment

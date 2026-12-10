@@ -26,6 +26,23 @@ static bool g_attr_name_reported;
 static bool g_field_missing_reported;
 static const char *tag_of(WDom *n);
 
+static void dom_report(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void dom_report(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vfprintf(stderr, fmt, ap);
+  va_end(ap);
+  fputc('\n', stderr);
+#ifdef __wasm__
+  fflush(stderr);
+  va_start(ap, fmt);
+  vprintf(fmt, ap);
+  va_end(ap);
+  putchar('\n');
+  fflush(stdout);
+#endif
+}
+
 static void dom_report_once(bool *flag, const char *fmt, ...) {
   if (!flag || *flag) return;
   *flag = true;
@@ -284,6 +301,99 @@ static void seq_push(WBuild *b, WDom *n) {
   b->seq[b->nseq++] = n;
 }
 
+// ---------------------------------------------------------------- element shape
+//
+// Reuse is by (parent, tag). That is the right rule for a branch that appears and
+// disappears, and the wrong one for a placeholder that becomes content: `<div empty>` and
+// `<div card>` are both a div, so the card is patched into the placeholder's node — its
+// children appended to a text node's parent, out of order, with every gate green. The two
+// hashes below are the cheap fingerprint that notice: the first class token (the *kind*, so
+// `.chip.ok` -> `.chip.bad` is the same kind) and a walk of the children's types and tags.
+static u64 shape_mix(u64 h, u64 v) {
+  h ^= v;
+  h *= 1099511628211ull;
+  return h;
+}
+
+static u64 shape_bytes(u64 h, const char *s) {
+  for (; s && *s; s++) h = shape_mix(h, (u64)(u8)*s);
+  return h;
+}
+
+static str first_class_of(const WAttrPair *attrs, i32 n) {
+  for (i32 i = 0; i < n; i++) {
+    if (!str_eq_c(attrs[i].name, "class")) continue;
+    str v = attrs[i].value;
+    for (size_t j = 0; j < v.n; j++)
+      if (v.p[j] == ' ') return (str){v.p, j};
+    return v;
+  }
+  return (str){nullptr, 0};
+}
+
+static u64 cls_hash(str cls) {
+  return cls.n ? shape_bytes(1469598103934665603ull, cls.p) : 0;
+}
+
+static u64 kids_hash(WDom *n) {
+  u64 h = 1469598103934665603ull;
+  i32 k = 0;
+  for (WDom *c = n->first; c; c = c->next) {
+    if (c->dead) continue;
+    k++;
+    h = shape_mix(h, (u64)c->type);
+    h = shape_bytes(h, c->tag);
+  }
+  return shape_mix(h, (u64)k);
+}
+
+// One report per (was, now) class pair, eight pairs: a page whose every row changed shape
+// says it once, and a render loop cannot turn a diagnostic into a log.
+static struct {
+  u64 was, now;
+} g_shape_seen[8];
+static i32 g_shape_n;
+
+static str attr_value_of(WDom *n, const char *name) {
+  for (i32 i = 0; n && i < n->nattrs; i++)
+    if (str_eq_c(n->attrs[i].name, name)) return n->attrs[i].value;
+  return (str){nullptr, 0};
+}
+
+static void shape_name(char *out, size_t cap, WDom *n, str cls) {
+  const char *tag = n && n->tag ? n->tag : "#text";
+  if (cls.n > 0)
+    snprintf(out, cap, "%.*s.%.*s", 24, tag, (int)(cls.n > 40 ? 40 : cls.n), cls.p);
+  else
+    snprintf(out, cap, "%.*s", 24, tag);
+}
+
+static void report_shape(WDom *n, str was_cls, str now_cls) {
+  u64 was = cls_hash(was_cls), now = cls_hash(now_cls);
+  for (i32 i = 0; i < g_shape_n; i++)
+    if (g_shape_seen[i].was == was && g_shape_seen[i].now == now) return;
+  if (g_shape_n >= (i32)(sizeof g_shape_seen / sizeof *g_shape_seen)) return;
+  g_shape_seen[g_shape_n].was = was;
+  g_shape_seen[g_shape_n].now = now;
+  g_shape_n++;
+  char a[64], b[64], where[80];
+  shape_name(a, sizeof a, n, was_cls);
+  shape_name(b, sizeof b, n, now_cls);
+  WDom *p = n->parent;
+  str pid = attr_value_of(p, "id");
+  if (pid.n > 0)
+    snprintf(where, sizeof where, " inside #%.*s", (int)(pid.n > 48 ? 48 : pid.n), pid.p);
+  else if (p)
+    snprintf(where, sizeof where, " inside <%s>", p->tag ? p->tag : "?");
+  else
+    where[0] = '\0';
+  dom_report("[webc] <%s> became <%s>%s and the old node was patched in place — children "
+             "are matched by position, so a placeholder that turns into content keeps the "
+             "placeholder's node. Key the children with for_each(p, vec, key), or give each "
+             "branch its own element",
+             a, b, where);
+}
+
 void wbuild_set_reuse(WBuild *b, WDom **nodes, i32 n) {
   b->reuse = nodes;
   b->nreuse = n;
@@ -302,6 +412,10 @@ void wbuild_set_reuse(WBuild *b, WDom **nodes, i32 n) {
     old->was_prev = old->prev;
     old->was_first = old->first;
     old->was_next = old->next;
+    // Read the shape before the child list is dropped: the comparison in wc_el_pop needs
+    // what this node was, and by then nothing here remembers.
+    old->prev_cls = old->type == WD_ELEMENT ? cls_hash(first_class_of(old->attrs, old->nattrs)) : 0;
+    old->prev_kids = old->type == WD_ELEMENT ? kids_hash(old) : 0;
     old->first = old->last = nullptr;
   }
 }
@@ -468,6 +582,16 @@ void wc_el_pop(WDom **slot) {
         }
         if (!found) n->attrs_dirty = true;
       }
+      // A reused element whose *kind* changed is almost always a placeholder patched into
+      // the content that replaced it. The class token is the cheap gate; the children walk
+      // only happens once it is open, so an ordinary class change (`.chip.ok` -> `.chip.bad`)
+      // costs two string compares and says nothing.
+      if (n->type == WD_ELEMENT && n->prev_cls) {
+        str was = first_class_of(n->prev_attrs, n->nprevattrs);
+        str now = first_class_of(n->attrs, n->nattrs);
+        if (cls_hash(was) != cls_hash(now) && kids_hash(n) != n->prev_kids)
+          report_shape(n, was, now);
+      }
     }
     b->cur = n->parent;
   }
@@ -573,11 +697,55 @@ void wc_attr_i64(const char *name, i64 value) {
 }
 
 void wc_attr_bool(const char *name, bool value) {
+  // An attribute written as a bool is `aria-*`/`data-*` shaped: the value is the fact. A
+  // *presence* attribute (checked, selected, disabled) is not — see wc_bool_attr/attr_b.
   wc_attr(name, str_lit(value ? "true" : "false"));
 }
 
 void wc_bool_attr(const char *name, bool on) {
   if (on) wc_attr(name, (str){"", 0});
+}
+
+void wc_attr_b(const char *name, bool on) {
+  // Present or absent, never `name="false"`: `attr_i("selected", 0)` emits
+  // `selected="0"`, which the browser reads as *selected* — an option that is never the
+  // current one still wins the select (dx spec 3.12).
+  if (on) wc_attr(name, (str){"", 0});
+}
+
+// ---------------------------------------------------------------- properties
+//
+// A form-state *property* is not its attribute. `checked` has a dirty flag: once script
+// writes `el.checked`, no later attribute op can change it again — set it or remove it,
+// the box stays where the last write left it. The patch stream therefore needs a channel
+// of its own, and `prop` is that channel (dx spec 3.11).
+//
+// It rides in the attribute list under a leading '#', which no attribute name may
+// contain, so the snapshot, the diff and the sweep are the same code that already
+// works — and only the two emitters below have to know which op to write.
+static const char *const WC_PROP_KEYS[] = {"#checked", "#indeterminate", "#value",
+                                           "#selectedIndex"};
+
+static const char *wc_prop_key(const char *name) {
+  if (!name || !*name) return nullptr;
+  for (i32 i = 0; i < (i32)(sizeof WC_PROP_KEYS / sizeof *WC_PROP_KEYS); i++)
+    if (strcmp(WC_PROP_KEYS[i] + 1, name) == 0) return WC_PROP_KEYS[i];
+  static bool once;
+  dom_report_once(&once,
+                  "dom: wc_prop_bool(\"%s\", …) names no property — the write was dropped "
+                  "(known: checked, indeterminate, value, selectedIndex)",
+                  name);
+  return nullptr;
+}
+
+void wc_prop_bool(const char *name, bool on) {
+  const char *key = wc_prop_key(name);
+  if (key) wc_attr(key, str_lit(on ? "true" : "false"));
+}
+
+void wc_prop_str(const char *name, str value) {
+  const char *key = wc_prop_key(name);
+  if (key) wc_attr(key, value);
 }
 
 void wc_class(str value) {
@@ -1371,7 +1539,17 @@ static void render_ssr(Buf *out, WDom *n) {
       bool is_void = tag_is_void(n->tag);
       buf_printf(out, "<%s data-wc=\"%d\"", n->tag, n->id);
       for (i32 i = 0; i < n->nattrs; i++) {
-        buf_printf(out, " %.*s=\"", (int)n->attrs[i].name.n, n->attrs[i].name.p);
+        str name = n->attrs[i].name;
+        if (name.n > 0 && name.p && name.p[0] == '#') {
+          // A property carried for the patch stream is still an attribute on first paint:
+          // `checked` present *is* a checked box in HTML, and a page that never hydrates has
+          // to look right too. Only the properties HTML can express make it; the rest are
+          // the client's (dx spec 3.11).
+          if (str_eq_c(name, "#checked") && str_eq_c(n->attrs[i].value, "true"))
+            buf_puts(out, " checked");
+          continue;
+        }
+        buf_printf(out, " %.*s=\"", (int)name.n, name.p);
         wc_html_esc_buf(out, n->attrs[i].value);
         buf_putc(out, '"');
       }
@@ -1754,14 +1932,24 @@ void wc_live_mark(void) { g_live_marks++; }
 void wc_live_reset(void) { g_live_marks = 0; }
 i32 wc_live_marks(void) { return g_live_marks; }
 
+// One attribute pair is one op: `attr` for an attribute, `prop` for a form-state property
+// (the '#'-prefixed names in WC_PROP_KEYS). The two paths that write markup — the first
+// paint and the diff — go through here, so they cannot disagree about which is which.
+static void emit_attr_or_prop(WDomBatch *cmds, i32 id, str name, str value) {
+  if (name.n > 0 && name.p && name.p[0] == '#') {
+    buf_printf(&cmds->b, "prop %d %.*s ", id, (int)(name.n - 1), name.p + 1);
+  } else {
+    buf_printf(&cmds->b, "attr %d %.*s ", id, (int)name.n, name.p);
+  }
+  wc_line_esc(&cmds->b, value);
+  buf_putc(&cmds->b, '\n');
+}
+
 static void emit_create(WDomBatch *cmds, WDom *n, i32 parent_id) {
   if (n->type == WD_ELEMENT) {
     cmd(&cmds->b, "create %d %d %s", n->id, parent_id, n->tag);
-    for (i32 i = 0; i < n->nattrs; i++) {
-      buf_printf(&cmds->b, "attr %d %.*s ", n->id, (int)n->attrs[i].name.n, n->attrs[i].name.p);
-      wc_line_esc(&cmds->b, n->attrs[i].value);
-      buf_putc(&cmds->b, '\n');
-    }
+    for (i32 i = 0; i < n->nattrs; i++)
+      emit_attr_or_prop(cmds, n->id, n->attrs[i].name, n->attrs[i].value);
     for (i32 i = 0; i < n->nlisteners; i++)
       cmd(&cmds->b, "listen %d %.*s", n->id, (int)n->listeners[i].event.n, n->listeners[i].event.p);
   } else if (n->type == WD_TEXT) {
@@ -1997,10 +2185,19 @@ void wdom_patch_batch(WBuild *b, WDomBatch *out) {
               n->tag ? n->tag : "-", n->nattrs, n->nprevattrs, n->is_new);
 #endif
       cmd(&out->b, "attrs-clear %d", n->id);
-      for (i32 k = 0; k < n->nattrs; k++) {
-        buf_printf(&out->b, "attr %d %.*s ", n->id, (int)n->attrs[k].name.n, n->attrs[k].name.p);
-        wc_line_esc(&out->b, n->attrs[k].value);
-        buf_putc(&out->b, '\n');
+      for (i32 k = 0; k < n->nattrs; k++)
+        emit_attr_or_prop(out, n->id, n->attrs[k].name, n->attrs[k].value);
+      // A property this run stopped writing is not an attribute: `attrs-clear` drops
+      // attributes and leaves `el.checked` exactly where script last put it. So the fall
+      // is its own op, with `!` meaning "your default" — the applier owns that table, and
+      // it is the only side that knows what an unset property is.
+      for (i32 k = 0; k < n->nprevattrs; k++) {
+        str was = n->prev_attrs[k].name;
+        if (!(was.n > 0 && was.p && was.p[0] == '#')) continue;
+        bool still = false;
+        for (i32 j = 0; j < n->nattrs && !still; j++) still = str_eq(was, n->attrs[j].name);
+        if (still) continue;
+        buf_printf(&out->b, "prop %d %.*s !\n", n->id, (int)(was.n - 1), was.p + 1);
       }
     }
   }

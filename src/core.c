@@ -8,6 +8,7 @@
 #include "internal.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
@@ -543,6 +544,13 @@ void *wc_alloc_zero(size_t n) {
   return p;
 }
 
+void *wc_alloc_owned(size_t n) { return wm_alloc(n); }
+void *wc_alloc_owned_zero(size_t n) {
+  void *p = wm_alloc(n);
+  memset(p, 0, n);
+  return p;
+}
+
 char *wc_strndup(const char *s, size_t n) {
   char *p = wc_alloc(n + 1);
   memcpy(p, s, n);
@@ -716,6 +724,180 @@ Text fmt_compact(double v) {
   // One decimal when it says something (2.5M), none when it does not (1M, 10k).
   if (as >= 10 || s == (double)(i64)s) snprintf(out, 32, "%g%s", s, unit);
   else snprintf(out, 32, "%.1f%s", s, unit);
+  return out;
+}
+
+// ---------------------------------------------------------------- JS number spellings
+
+// "The value the digits name is this double again." The comparison is exact and the caller
+// has already checked the string parses, so this is the whole definition of shortest-round-trip.
+static bool js_num_round_trips(const char *s, const char *end, double v) {
+  if (!end || *end) return false;
+  double back = strtod(s, nullptr);
+  return back == v;
+}
+
+Text fmt_js_num(double v) {
+  if (isnan(v)) return wc_fmt_text("NaN");
+  if (isinf(v)) return wc_fmt_text(v < 0 ? "-Infinity" : "Infinity");
+  if (v == 0) return wc_fmt_text("0"); // -0 prints as 0: one spelling for one value
+  // Shortest digits that round-trip. `%.*e` rather than `%.*g`, because `%g` makes its own
+  // decision about fixed versus exponential form and this function makes that decision itself.
+  char buf[64];
+  int prec = 1;
+  for (; prec <= 17; prec++) {
+    snprintf(buf, sizeof buf, "%.*e", prec - 1, v);
+    if (js_num_round_trips(buf, buf + strlen(buf), v)) break;
+  }
+  // Split into sign, digits and exponent: value = digits * 10^(exp - (k - 1)).
+  const char *p = buf;
+  bool neg = *p == '-';
+  if (neg) p++;
+  char digits[24];
+  int k = 0;
+  digits[k++] = *p++;
+  if (*p == '.') {
+    p++;
+    while (*p && *p != 'e' && k < 20) digits[k++] = *p++;
+  }
+  while (*p && *p != 'e')
+    p++;
+  int exp = 0;
+  if (*p == 'e') exp = atoi(p + 1);
+  while (k > 1 && digits[k - 1] == '0')
+    k--; // shortest: trailing zeros carry no information in the digit string
+  digits[k] = 0;
+  int n = exp + 1; // where the decimal point falls, counting from the left of the digits
+
+  char *out = wc_alloc(40);
+  char *o = out;
+  if (neg) *o++ = '-';
+  if (k <= n && n <= 21) {
+    // 1234, 1200000: the digits, then zeros up to the point
+    memcpy(o, digits, (size_t)k);
+    o += k;
+    for (int i = k; i < n; i++)
+      *o++ = '0';
+  } else if (0 < n && n <= 21) {
+    // 12.34: the point falls inside the digits
+    memcpy(o, digits, (size_t)n);
+    o += n;
+    *o++ = '.';
+    memcpy(o, digits + n, (size_t)(k - n));
+    o += k - n;
+  } else if (-6 < n && n <= 0) {
+    // 0.001234: leading zeros, then the digits
+    *o++ = '0';
+    *o++ = '.';
+    for (int i = 0; i < -n; i++)
+      *o++ = '0';
+    memcpy(o, digits, (size_t)k);
+    o += k;
+  } else {
+    // exponential: 1e+21, 1.5e-7 — one digit, the rest after a point, no zero padding
+    *o++ = digits[0];
+    if (k > 1) {
+      *o++ = '.';
+      memcpy(o, digits + 1, (size_t)(k - 1));
+      o += k - 1;
+    }
+    *o++ = 'e';
+    int e = n - 1;
+    if (e >= 0) *o++ = '+';
+    o += snprintf(o, 8, "%d", e);
+  }
+  *o = 0;
+  return out;
+}
+
+Text fmt_js_fixed(double v, int digits) {
+  if (digits < 0) digits = 0;
+  if (digits > 20) digits = 20;
+  if (isnan(v)) return wc_fmt_text("NaN");
+  if (isinf(v)) return wc_fmt_text(v < 0 ? "-Infinity" : "Infinity");
+  const double a = fabs(v); // fabs, not a ternary: -0.0 is not < 0 and its sign would survive
+  // toFixed stops being fixed at 1e21, exactly where Number::toString goes exponential.
+  if (a >= 1e21) return fmt_js_num(v);
+  // -0 has no sign in toFixed: (-0).toFixed(2) is "0.00", and a minus there is a diff the app
+  // would have to explain.
+  const bool neg = v < 0;
+
+  // The rounding is decided on the value's *exact* decimal expansion, because multiplying is
+  // not the same number: 1.45 * 10 is 14.500000000000002 in binary, so the multiply-and-round
+  // form answers "1.5" where JavaScript answers "1.4" — 1.45 is 1.3999999999999999111… The
+  // expansion of a double is finite, and forty digits past the cut are more than any double
+  // near these magnitudes needs to be decided (the spacing near 1 is 2^-52), so printf gives
+  // it exactly and the digits past the cut mean what they look like.
+  const int extra = 40;
+  const int prec = digits + extra;
+  size_t cap = (size_t)prec + 64;
+  char *tmp = wc_alloc(cap);
+  snprintf(tmp, cap, "%.*f", prec, a);
+  size_t tn = strlen(tmp);
+  // tspot the decimal point, or a virtual one at the end for a value printf rendered whole
+  size_t dot = tn;
+  for (size_t i = 0; i < tn; i++)
+    if (tmp[i] == '.') {
+      dot = i;
+      break;
+    }
+  size_t cut = dot + 1 + (size_t)digits; // where the kept digits end
+  if (cut > tn) cut = tn;
+  bool up = false;
+  if (cut < tn) {
+    if (tmp[cut] > '5') up = true;
+    else if (tmp[cut] == '5') up = true; // 5…: half or more, and toFixed rounds half away
+    else if (tmp[cut] == '4' || tmp[cut] < '4') up = false;
+  }
+  // Keep the digits up to the cut, then one carry if the tail rounded up.
+  char *out = wc_alloc(cut + 8);
+  size_t o = 0;
+  if (neg && (a != 0 || digits == 0)) out[o++] = '-';
+  size_t d0 = o; // where the digits begin, for a carry that has to grow the number
+  for (size_t i = 0; i < cut; i++)
+    out[o++] = tmp[i];
+  while (o > d0 && out[o - 1] == '.')
+    o--; // a cut that landed on the point: the fraction is empty
+  if (up) {
+    size_t i = o;
+    bool done = false;
+    while (i > d0 && !done) {
+      i--;
+      char c = out[i];
+      if (c == '.') continue;
+      if (c < '9') {
+        out[i] = (char)(c + 1);
+        done = true;
+      } else {
+        out[i] = '0';
+      }
+    }
+    if (!done) {
+      // 9.99 → 10.0: the number grew a digit
+      memmove(out + d0 + 1, out + d0, o - d0);
+      out[d0] = '1';
+      o++;
+    }
+  }
+  // Restore exactly `digits` decimals: a carry can leave a zero-length fraction, and a value
+  // printf rendered without a point has none at all.
+  if (digits > 0) {
+    size_t point = o;
+    for (size_t i = d0; i < o; i++)
+      if (out[i] == '.') {
+        point = i;
+        break;
+      }
+    if (point == o) {
+      out[o++] = '.';
+    }
+    size_t frac = o - point - 1;
+    while (frac < (size_t)digits) {
+      out[o++] = '0';
+      frac++;
+    }
+  }
+  out[o] = 0;
   return out;
 }
 

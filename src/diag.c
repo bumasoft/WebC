@@ -148,7 +148,11 @@ bool webc_schema_report(WDB *db, FILE *out) {
   printf("  schema         %s, %d model%s", db_driver_name(db).p, n, n == 1 ? "" : "s");
   if (internal > 0) printf(" (%d internal, no table)", (int)internal);
   printf("\n");
-  for (i32 i = 0; i < n; i++)
+  // The registry's own count, with the internal rows skipped inside the loop — `n` is how many
+  // models *have* a table, not where they are. Indexing by `n` stopped the walk at the last
+  // internal model, so in an app with one framework row type the app's final model was never
+  // compared and `schema ok` stood next to a table that did not exist (dx spec 3.24's finding).
+  for (i32 i = 0; i < model_registry_count(); i++)
     check_model(db, model_registry_at(i), &missing_cols, &missing_tables, nullptr);
   if (missing_tables || missing_cols) {
     printf("  schema         DRIFT: %d table(s), %d column(s) missing\n", missing_tables,

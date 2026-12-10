@@ -13,6 +13,7 @@
 
 #include <webc/core.h>
 #include <webc/kinds.h>
+#include <webc/pp.h> // WC_MAP, for WC_STRLIST below
 
 // ---------------------------------------------------------------- the shape
 //
@@ -222,6 +223,24 @@ WEBC_VEC_DEFINE(VecI64, vec_i64, i64)
 WEBC_VEC_DEFINE(VecI32, vec_i32, i32)
 WEBC_VEC_DEFINE(VecF64, vec_f64, f64)
 WEBC_VEC_DEFINE(VecBytes, vec_bytes, Bytes)
+
+// A table of names, once: the array and a VecStr over it, which is the shape every
+// settings/enum/timeframe list in an app wants and hand-writes as `static const str A[] =
+// {"m5", …}` plus a count (dx spec 3.3).
+//
+//   WC_STRLIST(FRAMES, "m5", "m15", "h1");
+//   for_each(f, FRAMES) text("%.*s", (int)f.n, f.p);
+//
+// The items are `WC_SLIT` literals, so they are constant expressions and the whole table
+// lives in the object file. A non-literal in the list is a `sizeof` of a pointer, which
+// gives 8 — `WC_SLIT` asserts against that where the compiler can see it.
+#define WC_STRLIST(name_, ...)                                                                     \
+  static const str name_##_items[] = {WC_MAP(WC_SLIT, __VA_ARGS__)};                               \
+  [[maybe_unused]] static const VecStr name_ = {                                                   \
+      .desc = &WC_VECDESC_VecStr,                                                                  \
+      .at = (str *)name_##_items,                                                                  \
+      .n = (i32)(sizeof name_##_items / sizeof *name_##_items),                                     \
+      .cap = 0};
 
 // One type per element: `vec_new(T)` derives its type name by pasting `Vec` and `T`,
 // which spells a `str` collection `Vecstr` — a type nobody declared, so `vec_new(str)`

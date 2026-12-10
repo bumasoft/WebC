@@ -26,6 +26,7 @@ typedef struct WSym {
 typedef struct WFld {
   char *name;
   char *kind;      // the spelling in the tuple: "i64", "Text", or a model's name
+  char *sql;       // the SQL column: `name`, or the `.sql = "…"` override
   char *quals;     // ".pk = true, .max = 200", as written
   u32 off, len;
   i32 line, col;
@@ -34,6 +35,7 @@ typedef struct WFld {
 
 typedef struct WMod {
   char *name;
+  char *table;     // the table: `wc_snake_plural(name)`, or WEBC_MODEL_TABLE's spelling
   bool internal;
   i32 file;
   u32 off, len;
@@ -41,6 +43,13 @@ typedef struct WMod {
   i32 nf;
   WFld *f;         // nf entries, in declaration order
 } WMod;
+
+// `WEBC_MODEL_TABLE(T, "name")` seen before the model itself was indexed (the two may
+// live in different files, and the index reads them in whatever order the walk gives).
+typedef struct WTablename {
+  char *model;
+  char *table;
+} WTablename;
 
 // One DSL call site that *names* something: `page(V)`, `db_all(T)`, `body(T)`,
 // `on_click(act)`, `bind("hook", …)`, `named("hook")`, `Vec(T)`, `declare_view(V)`.
@@ -99,6 +108,7 @@ typedef struct WFacts {
   i32 nfile, capfile;
 
   WMod *mod;   i32 nmod, capmod;
+  WTablename *tn; i32 ntn, captn; // WEBC_MODEL_TABLE declarations waiting for their model
   WSym *view;  i32 nview, capview;   // view(N, …)
   WSym *dview; i32 ndview, capdview; // declare_view(N, …)
   WSym *enumt; i32 nenum, capenum;   // WEBC_ENUM(N, …)

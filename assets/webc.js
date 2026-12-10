@@ -59,10 +59,34 @@ const WEBC = (() => {
     // the action never runs, and nothing looks wrong anywhere. This is the path
     // listen-op events take (what bind() wires); the name-walk branch below cancels the
     // same set of events.
-    if (ev === 'submit' || ev === 'click' ||
+    //
+    // A click is asked per element, not per app: the blanket cancel also cancelled the
+    // browser's own activation of a checkbox or a radio, so a hooked box never toggled and
+    // `change` never fired — one of the four reasons a checkbox could not be driven at all
+    // (dx spec 3.11). See browserOwnsClick.
+    if (ev === 'submit' || (ev === 'click' && !browserOwnsClick(e, node)) ||
         ev === 'dragover' || ev === 'drop' || ev === 'dragenter')
       e.preventDefault();
     dispatch(id, ev, e, node);
+  }
+
+  // Which clicks the browser has to perform for the page to work: a checkbox has to become
+  // checked, a radio has to move its group, a <summary> has to open its <details>, a
+  // <select> has to open its list. Walked from the event target up to the node that owns
+  // the hook, so "click a label inside a clickable row" is still the label's default.
+  const SELF_DRIVEN = new Set(['checkbox', 'radio']);
+  function browserOwnsClick(e, stop) {
+    for (let n = e.target; n; n = n.parentNode) {
+      const tag = n.tagName ? n.tagName.toLowerCase() : '';
+      if (tag === 'label' || tag === 'summary' || tag === 'option' || tag === 'select') return true;
+      if (tag === 'input') {
+        const kind = (n.type || (n.getAttribute && n.getAttribute('type')) || '').toLowerCase();
+        return SELF_DRIVEN.has(kind);
+      }
+      if (tag === 'a' || tag === 'button') return false;
+      if (n === stop) break;
+    }
+    return false;
   }
 
   function delegationRoot() {
@@ -113,9 +137,11 @@ const WEBC = (() => {
       if (hook) {
         // the module owns this event's default once it answers it: click/submit so a
         // form does not post over the action, and the drag family because a dragover
-        // without preventDefault makes the browser refuse the drop entirely
-        if (e.type === 'click' || e.type === 'submit' ||
-            e.type === 'dragover' || e.type === 'drop' || e.type === 'dragenter')
+        // without preventDefault makes the browser refuse the drop entirely — except a
+        // click the browser has to perform for the control to work at all
+        if (e.type === 'click' ? !browserOwnsClick(e, hookNode) :
+            (e.type === 'submit' || e.type === 'dragover' || e.type === 'drop' ||
+             e.type === 'dragenter'))
           e.preventDefault();
         action(hook, e.type);
       }
@@ -639,7 +665,39 @@ const WEBC = (() => {
           // a value attribute is only the default: the live property is what the
           // human sees once they have typed, so set both
           if (name === 'value' && 'value' in el && el.value !== value) el.value = value;
-          if (name === 'checked' && 'checked' in el) el.checked = value !== '' && value !== 'false';
+          // `checked` reached this file as an attribute for a year and could never work:
+          // the empty value `checked()` writes reads as *unchecked* here, and once script
+          // has touched `.checked` no later attribute changes it at all. It travels as a
+          // `prop` op now; the attribute form is kept for a hand-written `attr()` and only
+          // ever says "on" (dx spec 3.10, 3.11).
+          if (name === 'checked' && 'checked' in el && value !== 'false') el.checked = true;
+          break;
+        }
+        case 'prop': {
+          // A form-state property, not an attribute: `checked`, `value`, `selectedIndex`,
+          // `indeterminate`. The DOM keeps these apart from their attributes (the dirty
+          // flag a script write sets is why an attribute op could never move a checkbox),
+          // so this op is the only spelling that arrives. `!` means "your default" — the
+          // server stopped writing it, and only this side knows what absent is.
+          const a = rest.split(' ');
+          const id = +a[0], name = a[1];
+          const value = unescape(a.slice(2).join(' '));
+          const el = nodes.get(id);
+          if (!el || !name) break;
+          const on = value === 'true' || value === '1';
+          switch (name) {
+            case 'checked': if ('checked' in el) el.checked = value === '!' ? false : on; break;
+            case 'indeterminate':
+              if ('indeterminate' in el) el.indeterminate = value === '!' ? false : on;
+              break;
+            case 'value': if ('value' in el) el.value = value === '!' ? '' : value; break;
+            case 'selectedIndex':
+              if ('selectedIndex' in el) el.selectedIndex = value === '!' ? -1 : +value;
+              break;
+            default:
+              if (name in el) el[name] = value === '!' ? '' : value;
+              break;
+          }
           break;
         }
         case 'text': {
@@ -957,14 +1015,37 @@ const WEBC = (() => {
 
   // Read back the batch C built. Every entry point into the module ends here, so a
   // promise settling and a click reach the DOM by the same road.
+  //
+  // The loop exists for `after_patch()`: a call the app deferred until the DOM it just
+  // rendered exists. `js()` runs before this batch is applied, which is why a DOM write from
+  // it was overwritten by the very render it was meant to fix (dx spec 3.17); the queue
+  // below runs after `feed`. The guard is small because each round must be a *new* batch —
+  // an app that queues from its own deferred call gets a few rounds, not a cycle.
+  let inFlush = false;
   function flushCmds() {
-    if (!instance) return;
-    const out = instance.exports.webc_take_cmds();
-    if (!out) return;
-    const len = instance.exports.webc_cmds_len();
-    if (!len) return;
-    if (globalThis.WEBC_DEBUG) console.log('[webc] take ptr=' + out + ' len=' + len);
-    feed(new TextDecoder().decode(new Uint8Array(instance.exports.memory.buffer, out, len)));
+    if (!instance || inFlush) return;
+    inFlush = true;
+    try {
+      for (let round = 0; round < 8; round++) {
+        const out = instance.exports.webc_take_cmds();
+        if (!out) break;
+        const len = instance.exports.webc_cmds_len();
+        if (!len) {
+          // an empty batch can still carry deferred calls: the action wrote no DOM but asked
+          // to run one anyway
+          if (typeof instance.exports.webc_after_patch !== 'function') break;
+          instance.exports.webc_after_patch();
+          continue;
+        }
+        if (globalThis.WEBC_DEBUG) console.log('[webc] take ptr=' + out + ' len=' + len);
+        feed(new TextDecoder().decode(new Uint8Array(instance.exports.memory.buffer, out, len)));
+        // the DOM this batch builds is real now, so this is the earliest correct moment
+        if (typeof instance.exports.webc_after_patch === 'function')
+          instance.exports.webc_after_patch();
+      }
+    } finally {
+      inFlush = false;
+    }
   }
 
   // Call an action the view named (`named("theme")`), as if its element had been

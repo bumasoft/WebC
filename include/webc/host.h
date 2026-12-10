@@ -132,6 +132,21 @@ void doc_title(str value);                  // <title>
 void push_url(str path);                    // history.pushState — a new entry, a back button
 void replace_url(str path);                 // history.replaceState — the same entry
 str self_path(void);                        // the current pathname, today's address
+// The rest of the address, read the same way: a `?token=` or `#/section` on the URL the
+// module was loaded from. Before these, a ported app bridged the query string through a
+// cookie written by an inline script in public/index.html — the module could not read its own
+// address, and `location` was only reachable through `js()`, which reads a value as JSON and
+// has no way to say "this one is a str" (dx spec 3.18).
+str  self_search(void);                     // "?token=aw-local", or "" — neither is a URL
+str  self_hash(void);                       // "#/orders/7", or ""
+void set_search(str search);                // replaceState the query, keep the path
+// One call for the shape every app writes: the value of `?name=` out of the current URL, or
+// `dflt` when it is absent. Percent-decodes, treats `+` as a space, and matches a whole name
+// (`?token=` does not match `?csrf_token=`).
+str  query_param(const char *name, str dflt);
+// The same parser over a query string you already have — a request's, a link's. `q` may start
+// with '?' or not.
+str  query_param_in(str q, const char *name, str dflt);
 
 // Where this document was born: the page env the server rendered against, handed to the
 // module before client_main runs. The reader's edition and the address are one fact on
