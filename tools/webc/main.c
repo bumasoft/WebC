@@ -30,6 +30,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sqlite3.h> // the schema gate's read-only look at the app's own tables (spec 3.24)
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -203,6 +204,11 @@ typedef struct Config {
   // cannot pass in a repo whose docs are honest about an older spelling.
   char lint_exempt[16][512];
   i32 lint_exempt_n;
+  // `allow_schema_drift`: the schema gate compares the models with the tables the app
+  // actually has, and fails when a model has no table or a column is short. Off by
+  // default; an app whose database is deliberately ahead of its migrations says so here
+  // rather than turning the whole gate off.
+  bool allow_schema_drift;
 } Config;
 
 static str jstr(JVal *v, const char *key, const char *dflt) {
@@ -264,6 +270,8 @@ static const CfgKey CFG_TOP[] = {
     {"budget", CK_OBJ, "what the app promises to weigh: \"wasm\", gzipped bytes"},
     {"csp", CK_OBJ, "the Content-Security-Policy: img_src, script_src, no_default"},
     {"not_found", CK_STR, "an HTML file a browser gets for a URL nobody routed, e.g. \"public/404.html\""},
+    {"allow_schema_drift", CK_BOOL,
+     "let `webc check` pass when the database is ahead of the models (off by default)"},
     {"lint", CK_OBJ, "the lint gate: which docs may name a retired spelling on purpose"},
 };
 
@@ -478,6 +486,10 @@ static void config_load(Config *c, const char *root) {
   {
     JVal *budget = json_get(v, "budget");
     if (budget && budget->kind == J_OBJ) c->wasm_budget = jint(budget, "wasm", 0);
+  }
+  {
+    JVal *drift = json_get(v, "allow_schema_drift");
+    c->allow_schema_drift = drift && drift->kind == J_BOOL && drift->b;
   }
   {
     JVal *lint = json_get(v, "lint");
@@ -802,6 +814,23 @@ static bool cache_off(void) {
   return e && *e && strcmp(e, "0") != 0;
 }
 
+// A source's content, as one number (FNV-1a). The test object cache keys on this rather
+// than on a timestamp: a checkout, a `cp -R` or a detached worktree moves every mtime and
+// recompiles a tree nobody edited, and "the tests rebuilt for no reason" is the half of
+// the cache bug people stop trusting the cache over.
+static u64 src_hash(const char *path) {
+  i64 n = 0;
+  char *text = read_all(path, &n);
+  if (!text) return 0;
+  u64 h = 1469598103934665603ull;
+  for (i64 i = 0; i < n; i++) {
+    h ^= (u8)text[i];
+    h *= 1099511628211ull;
+  }
+  free(text);
+  return h;
+}
+
 // `webc build --explain` says why a file got compiled: the same lines WEBC_TRACE_WATCH has
 // always printed, but as a flag, because the moment somebody needs them is the moment they
 // are staring at a build that did the wrong thing, not the moment they read the docs.
@@ -995,7 +1024,8 @@ static void native_flags(Config *c, bool release, char *out, size_t cap, char *k
   // across examples/: one warning in nine apps, and it is a real partial initialiser.
   snprintf(out, cap,
            "-std=c23 -g %s -Werror=return-type -Wno-unused-parameter "
-           "-Wmissing-field-initializers -isystem %s -I %s -D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1",
+           "-Wmissing-field-initializers -Werror=missing-field-initializers "
+           "-isystem %s -I %s -D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1",
            release ? "-O2" : "-O0", inc, c->src);
   if (c->cflags[0]) {
     size_t l = strlen(out);
@@ -2309,10 +2339,10 @@ static int cmd_new_tpl(const char *dir, Template tpl) {
 
 // ---------------------------------------------------------------- test
 
-// `webc test [--filter=suite] [--test=name] [--list] [--macros]`: a suite is a tests/*_test.c
-// file. `--filter` narrows *which suites are built* and then runs them whole; `--test` narrows
-// by test name through WEBC_TEST_FILTER, which the runner applies. `--list` prints the suites
-// without building them.
+// `webc test [suite] [--filter=suite] [--test=name] [--list] [--macros]`: a suite is a
+// tests/*_test.c file. A positional name and `--filter=` are the same request. It narrows
+// *which suites are built* and then runs them whole; `--test` narrows by test name through
+// WEBC_TEST_FILTER, which the runner applies. `--list` prints the suites without building them.
 typedef struct TestArgs {
   bool json; // `--json`: one object, no prose
   const char *filter; // `--filter=`: which *suite* (a tests/*_test.c file); the whole file runs
@@ -2507,7 +2537,6 @@ static int cmd_test(TestArgs ta) {
 
   // An app's tests must link the app. Its `main` is renamed rather than removed,
   // so the app does not have to know it is under test.
-  char objs[64][1024];
   Buf objlist;
   buf_init(&objlist, nullptr, 1024);
   // The app's own sources: whatever `webc build` would compile, found the same
@@ -2531,39 +2560,76 @@ static int cmd_test(TestArgs ta) {
   bool is_app = path_exists("webc.json") || cfg.has_sets ||
                 (cfg.entry[0] && path_exists(cfg.entry)) ||
                 (cfg.web[0] && path_exists(cfg.web));
+  // Sources that did not compile. A file that does not compile used to abort the whole
+  // run before any suite was built, so one work-in-progress file took every suite with
+  // it — the developer learned nothing about the other twenty. Its object is simply
+  // absent from the link line now; a suite that needed it fails to link and says which
+  // file, and the suites that did not need it still run and report.
+  const char *bad_src[64];
+  i32 nbad_src = 0;
   if (is_app) {
     mkdirs(".webc/tests/obj");
+    char flags[2048];
+    snprintf(flags, sizeof flags,
+             "-std=c23 -g -O0 -Werror=return-type -I %s -I . -I %s "
+             "-D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1 -Dmain=webc_app_main",
+             inc, cfg.src);
+    // The cache key is what `.webc/obj` uses — the flags plus a stamp the compiler cannot
+    // see — with the source's own content hash standing in for its timestamp. A tree that
+    // did not change compiles nothing even when a checkout moved every mtime; the object's
+    // *name* comes from its path, so a file inserted before another no longer renames
+    // every object behind it (the suite objects were numbered by index, and that is why an
+    // unchanged tree recompiled anyway).
+    Stamp fw = stamp_of_fw_lib();
     for (i32 i = 0; i < app.n && i < 64; i++) {
-      const char *base = strrchr(app.paths[i], '/');
-      snprintf(objs[i], 1024, ".webc/tests/obj/%d_%s.o", (int)i, base ? base + 1 : app.paths[i]);
-      Buf cmd;
-      buf_init(&cmd, nullptr, 2048);
-      buf_printf(&cmd,
-                 "%s -std=c23 -g -O0 -Werror=return-type -I %s -I . -I %s "
-                 "-D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1 "
-                 "-Dmain=webc_app_main -c %s -o %s",
-                 g_cc, inc, cfg.src, app.paths[i], objs[i]);
-      if (!run_cmd(buf_cstr(&cmd), true)) {
-        fprintf(stderr, "webc: could not compile %s for the tests\n", app.paths[i]);
-        closedir(d);
-        if (ta.json) {
-          Buf e;
-          buf_init(&e, nullptr, 512);
-          buf_puts(&e, "{\"tests\":[],\"suites\":0,\"failing\":1,\"ok\":false,\"error\":");
-          char why[1100];
-          snprintf(why, sizeof why, "could not compile %s for the tests", app.paths[i]);
-          jputs(&e, why);
-          buf_puts(&e, "}\n");
-          printf("%s", buf_cstr(&e));
-          buf_free(&e);
+      char slug[600], obj[1200];
+      obj_slug(slug, sizeof slug, "t_", app.paths[i]);
+      snprintf(obj, sizeof obj, ".webc/tests/obj/%s.o", slug);
+      char key[2400];
+      snprintf(key, sizeof key, "%s src=%016llx fw=%lld.%lld", flags,
+               (unsigned long long)src_hash(app.paths[i]), (long long)fw.mtime, (long long)fw.size);
+      if (!obj_fresh(obj, key)) {
+        char stem[1200];
+        snprintf(stem, sizeof stem, "%s", obj);
+        size_t sl = strlen(stem);
+        if (sl > 2) stem[sl - 2] = 0;
+        Buf cmd;
+        buf_init(&cmd, nullptr, 2048);
+        buf_printf(&cmd, "%s %s -c %s -o %s -MD -MF %s.d", g_cc, flags, app.paths[i], obj, stem);
+        bool ok = run_cmd(buf_cstr(&cmd), true);
+        buf_free(&cmd);
+        if (!ok) {
+          unlink(obj); // a failed compile must not leave a fresh-looking object behind
+          char dep[1200];
+          snprintf(dep, sizeof dep, "%s", obj);
+          size_t dl = strlen(dep);
+          if (dl > 2) dep[dl - 2] = 0;
+          snprintf(dep + strlen(dep), sizeof dep - strlen(dep), ".d");
+          unlink(dep);
+          fprintf(stderr, "webc: could not compile %s for the tests\n", app.paths[i]);
+          if (nbad_src < (i32)WC_COUNTOF(bad_src)) {
+            // a webc.json set spells its paths "./src/x.c"; the message names the file the
+            // way the developer does, and the way the shell's tab-completion does
+            const char *p = app.paths[i];
+            while (p[0] == '.' && p[1] == '/') p += 2;
+            bad_src[nbad_src++] = p;
+          }
+          continue;
         }
-        return 1;
+        char side[1200];
+        snprintf(side, sizeof side, "%s.flags", obj);
+        FILE *f = fopen(side, "w");
+        if (f) {
+          fputs(key, f);
+          fclose(f);
+        }
       }
-      buf_printf(&objlist, " %s", objs[i]);
+      buf_printf(&objlist, " %s", obj);
     }
   }
 
   int failures = 0, ran = 0, matched = 0; // matched: suite files the --filter named
+  i32 blocked = 0;                        // suites a broken app source kept from linking
   struct dirent *e;
   mkdirs(".webc/tests");
   // the accumulated JSON, when `--json` asked for it
@@ -2612,8 +2678,29 @@ static int cmd_test(TestArgs ta) {
                "tests/%s%s %s -o %s -lpthread -lz -lsqlite3 -fsanitize=address,undefined",
                g_cc, inc, cfg.src, e->d_name, buf_cstr(&objlist), lib, out);
     if (!run_cmd(buf_cstr(&cmd), true)) {
-      fprintf(stderr, "webc: could not build tests/%s\n", e->d_name);
       failures++;
+      // A link failure is not the same message as a compile failure in the suite itself:
+      // when the missing symbols came from a source that did not compile, name that file
+      // rather than the suite that noticed.
+      if (nbad_src) {
+        blocked++;
+        if (ta.json) {
+          if (!json_first) buf_puts(json_suites, ",");
+          json_first = false;
+          buf_puts(json_suites, "{\"suite\":");
+          jputs(json_suites, e->d_name);
+          buf_puts(json_suites, ",\"passed\":0,\"failed\":0,\"skipped\":0,\"tests\":[],"
+                                "\"output\":\"\",\"blocked_by\":");
+          jputs(json_suites, bad_src[0]);
+          buf_puts(json_suites, "}");
+          fprintf(stderr, "webc: tests/%s is blocked by %s (does not compile)\n", e->d_name,
+                  bad_src[0]);
+        } else {
+          printf("  suite notes: blocked by %s (does not compile)\n", bad_src[0]);
+        }
+      } else {
+        fprintf(stderr, "webc: could not build tests/%s\n", e->d_name);
+      }
       continue;
     }
     ran++;
@@ -2692,6 +2779,13 @@ static int cmd_test(TestArgs ta) {
     char cmd[256];
     snprintf(cmd, sizeof cmd, "node tests/%s", *js);
     if (system(cmd) != 0) failures++;
+  }
+  // A broken app source is a failure even when nothing linked it: no suite noticed, and a
+  // run that only counted link failures would exit 0 on a tree that does not compile.
+  if (is_app && nbad_src && blocked == 0) {
+    fprintf(stderr, "webc: %d app source%s did not compile (%s); no suite needed it\n",
+            (int)nbad_src, nbad_src == 1 ? "" : "s", bad_src[0]);
+    failures++;
   }
   // A filter that matched no suite file is not a green run: "0 suites, 0 failing" reads as
   // success, and the suite that was meant to run never did. Say so and exit non-zero.
@@ -4956,6 +5050,17 @@ static int cmd_doctor(bool schema_only, bool json) {
                                           (int)c.server.n, (int)c.shared.n, (int)c.client.n)
                                         .p
                                   : ""));
+  // The resolved warning policy, because the one warning that catches a silent initialiser is
+  // only worth having if it is an error, and a `-w` (or a `-Wno-error=`) in `cflags` is a
+  // decision that should be visible in the one command whose job is "what is my build".
+  {
+    bool relaxed = strstr(c.cflags, "-w") != nullptr ||
+                   strstr(c.cflags, "-Wno-error=missing-field-initializers") != nullptr;
+    doc_row(rows, &n, "warnings", !relaxed, false, "%s",
+            relaxed ? "relaxed by cflags: a partial initializer is only a warning"
+                    : "a partial initializer is an error "
+                      "(cflags \"-Wno-error=missing-field-initializers\" to relax it)");
+  }
   doc_row(rows, &n, "database", true, false, "%s", c.database);
   doc_row(rows, &n, "migrations", true, false, "%s", path_exists(c.migrations) ? "present" : "none");
   doc_row(rows, &n, "port", true, false, "%d (dev reload on %d)", c.port, c.dev_port);
@@ -5723,6 +5828,12 @@ typedef struct Wiring {
   StrList actions, wired;       // action(x) … the x in bind(…, x) / on_key(…, x)
   StrList keys, hosthooks;      // on_key specs; focus_hook/reveal_hook names
   StrList view_classes;         // class_("literal") and classes("literal", …)
+  // `named(` with a name the walk cannot read — a variable, a table lookup, a WC_CAT it does
+  // not expand. The hook exists; this pass just cannot see which. Recorded with its file and
+  // line so the check can say that instead of "a bind to a name no view declares", which is a
+  // false negative about the app when the blindness is the checker's (dx spec 3.28).
+  StrList dynamic;              // "src/view.c:88"
+  bool hook_declared;           // a `// webc:hook <name>` line: the blind spot is covered
 } Wiring;
 
 // One bind("name", "event", action) as written — for `webc wires`, which emits the
@@ -5791,7 +5902,22 @@ static void wiring_line(Wiring *w, const char *p, i32 line, char *buf) {
   char name[64];
   strip_comment(buf);
   acts_scan_line(buf, strlen(buf), &w->wired);   // on_click(x) / on(x, …) in a view
-  if (quoted_arg(buf, "named(", name, sizeof name)) list_add(&w->named, name);
+  if (quoted_arg(buf, "named(", name, sizeof name)) {
+    list_add(&w->named, name);
+  } else {
+    // `named(` whose argument is not a literal. Recorded where it is — the check's answer for
+    // the bind that names it is a note about the checker, not an error about the app.
+    const char *nm = strstr(buf, "named(");
+    if (nm) {
+      const char *a = nm + 6;
+      while (*a == ' ') a++;
+      if (*a && *a != '"') {
+        char where[96];
+        snprintf(where, sizeof where, "%s:%d", p, (int)line);
+        list_add(&w->dynamic, where);
+      }
+    }
+  }
   // the components (webc/ui.h) carry the name for you: their first argument is the hook
   if (quoted_arg(buf, "seg(", name, sizeof name)) list_add(&w->named, name);
   if (quoted_arg(buf, "tab(", name, sizeof name)) list_add(&w->named, name);
@@ -6005,6 +6131,24 @@ static void wiring_app(const char *dir, Wiring *w) {
       line++;
       const char *t = buf;
       while (*t == ' ' || *t == '\t') t++;
+      // `// webc:hook f_sy` declares a hook the pass cannot read: a name that is computed at
+      // run time is still a name the app promises, and this is where it says so (dx spec 3.28).
+      {
+        const char *hk = strstr(buf, "webc:hook");
+        if (hk) {
+          const char *a = hk + strlen("webc:hook");
+          while (*a == ' ' || *a == ':' || *a == '\t') a++;
+          char hn[64];
+          size_t k = 0;
+          for (; *a && (isalnum((unsigned char)*a) || *a == '_') && k + 1 < sizeof hn; a++)
+            hn[k++] = *a;
+          hn[k] = 0;
+          if (k) {
+            list_add(&w->named, hn);
+            w->hook_declared = true; // the names a person declared are the ones this pass cannot read
+          }
+        }
+      }
       if (strncmp(t, "//", 2) == 0 || strncmp(t, "/*", 2) == 0 || *t == '*') {
         l = nl ? nl + 1 : l + n;
         continue;
@@ -6886,9 +7030,31 @@ static int consistency(const char *src, bool verbose, const Config *cfg, bool st
   // document verbs use (focus, reveal), is a design choice — the check's job is to make
   // the choice visible, not to forbid it.
   for (i32 i = 0; i < g_wire.bound.n; i++)
-    if (!list_has(&g_wire.named, g_wire.bound.v[i]))
+    if (!list_has(&g_wire.named, g_wire.bound.v[i])) {
+      // A computed `named(...)` somewhere in the app may be exactly this name, so the honest
+      // finding is the note below and not this error. When there is none, the message says the
+      // two ways a name can legitimately not be a literal (dx spec 3.28).
+      if (g_wire.dynamic.n > 0) continue;
       findingf(&fs, true, "src", 0, "bind to a name no view declares — the control cannot fire",
-               "named(\"%s\") in a view, or the spelling drifted", g_wire.bound.v[i]);
+               "named(\"%s\") in a view — as a literal, or declared with // webc:hook %s — or "
+               "the spelling drifted",
+               g_wire.bound.v[i]);
+    }
+  if (g_wire.hook_declared) g_wire.dynamic.n = 0; // declared by hand: nothing left to note
+  for (i32 i = 0; i < g_wire.dynamic.n; i++) {
+    // The note points at the line that made the pass blind, so the answer is one comment away.
+    char where[128];
+    snprintf(where, sizeof where, "%s", g_wire.dynamic.v[i]);
+    i32 ln = 0;
+    char *colon = strrchr(where, ':');
+    if (colon) {
+      *colon = 0;
+      ln = atoi(colon + 1);
+    }
+    finding(&fs, false, where, ln,
+            "named() with a name this pass cannot read — it may be one of the binds above",
+            "// webc:hook <name> on the line, so the wiring is checkable again");
+  }
   for (i32 i = 0; i < g_wire.named.n; i++) {
     const char *n = g_wire.named.v[i];
     if (list_has(&g_wire.bound, n)) continue;
@@ -7083,9 +7249,263 @@ static int run_schema_probe(Buf *out, ProbeRow *rows, i32 *nrows) {
   return rc;
 }
 
+// ---------------------------------------------------------------- schema drift (spec 3.24)
+//
+// The schema stage's first half makes the app create every model's table in a scratch
+// database and round-trip a row: it proves the framework can write the shape the models
+// describe. It never asked the app's *migrations*, so a model with no migration passed the
+// gate and the first write died with `sqlite: no such table: aw_book_rows`.
+//
+// This is the second half: the tables the app will actually have, compared with the columns
+// the models actually declare. When the app has a database it is opened READ-ONLY — a gate
+// that writes to the data it is checking is a gate that gets turned off — and when it has
+// none yet (a fresh clone) the migrations are replayed into a scratch database, which is
+// the same comparison without touching anything the developer owns. The check never applies
+// a migration; `webc migrate` is the command that does.
+//
+// The models come from the project index, not from a new scan: `facts.c` already reads
+// `WEBC_MODEL`, its fields, the `.sql` column overrides and `WEBC_MODEL_TABLE`'s spelling.
+static void drift_row(Buf *out, const char *model_or_table, const char *fmt, ...) {
+  char msg[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof msg, fmt, ap);
+  va_end(ap);
+  buf_printf(out, "  %-14s %s: %s\n", "schema", model_or_table, msg);
+}
+
+// The columns of one table, as the database spells them. 0 when the table does not exist.
+static i32 table_columns_sqlite(sqlite3 *db, const char *table, char have[96][96], i32 cap) {
+  char sql[512];
+  // the table name comes from the app's source, so it is quoted as a SQL string and any
+  // quote in it is refused rather than escaped: a name with a quote in it is not a table
+  // this gate can ask about, and pretending otherwise is how a gate gets a wrong answer
+  for (const char *p = table; *p; p++)
+    if (*p == '"' || *p == '\'') return -1;
+  snprintf(sql, sizeof sql, "pragma table_info(\"%s\")", table);
+  sqlite3_stmt *st = nullptr;
+  if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) return -1;
+  i32 n = 0;
+  while (sqlite3_step(st) == SQLITE_ROW && n < cap) {
+    const unsigned char *c = sqlite3_column_text(st, 1); // 1 = the column's name
+    snprintf(have[n++], 96, "%s", c ? (const char *)c : "");
+  }
+  sqlite3_finalize(st);
+  return n;
+}
+
+// Replay `migrations/*.sql` into a scratch database, the way the app's boot would: in
+// filename order, a `.<driver>.sql` twin replacing the plain file for its driver.
+static bool drift_replay_migrations(sqlite3 *db, const char *dir, Buf *out) {
+  char *names[256];
+  i32 nn = 0;
+  DIR *d = opendir(dir);
+  struct dirent *e;
+  while (d && (e = readdir(d)) && nn < 256) {
+    size_t l = strlen(e->d_name);
+    if (l < 5 || strcmp(e->d_name + l - 4, ".sql") != 0) continue;
+    // `0001_init.postgres.sql` is a variant of `0001_init.sql`, not a migration of its own
+    if (strstr(e->d_name, ".postgres.sql") || strstr(e->d_name, ".mysql.sql")) continue;
+    names[nn++] = strdup(e->d_name);
+  }
+  if (d) closedir(d);
+  qsort(names, (size_t)nn, sizeof *names, cmp_names);
+  bool ok = true;
+  for (i32 i = 0; i < nn; i++) {
+    char plain[1200], twin[1200];
+    size_t base = strlen(names[i]) - 4;
+    snprintf(plain, sizeof plain, "%s/%s", dir, names[i]);
+    snprintf(twin, sizeof twin, "%s/%.*s.sqlite.sql", dir, (int)base, names[i]);
+    const char *use = path_exists(twin) ? twin : plain;
+    i64 n = 0;
+    char *sql = read_all(use, &n);
+    if (!sql) {
+      drift_row(out, names[i], "cannot be read");
+      ok = false;
+    } else {
+      char *err = nullptr;
+      if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
+        drift_row(out, names[i], "does not apply: %s", err ? err : "no reason given");
+        if (err) sqlite3_free(err);
+        ok = false;
+      }
+      free(sql);
+    }
+    free(names[i]);
+    if (!ok) break;
+  }
+  return ok;
+}
+
+// Where the comparison looks and whether it is there. The check asks this twice — once
+// before it runs anything (the state the developer is in) and once inside the gate — so
+// the derivation lives in one place: `sqlite:path` is a file, a `postgres://` URL is not
+// one this gate can read, and a bare string is a path.
+static const char *drift_db_path(const Config *c, char *path, size_t cap) {
+  const char *url = c->database;
+  path[0] = 0;
+  if (!strncmp(url, "sqlite:", 7)) snprintf(path, cap, "%s", url + 7);
+  else if (strstr(url, "://")) return nullptr;
+  else snprintf(path, cap, "%s", url);
+  return path;
+}
+
+// Does the app's database file exist right now?
+static bool drift_db_exists(const Config *c, char *path, size_t cap) {
+  const char *p = drift_db_path(c, path, cap);
+  if (!p || !p[0] || !strcmp(p, ":memory:")) return false;
+  struct stat st;
+  return stat(p, &st) == 0;
+}
+
+// 0 when the models and the tables agree (or drift is allowed), 1 when they do not.
+// `*mode_out` is "off" or "allowed", for the check's own line and for `--json`.
+// `had_db_before` is the state of the app's database *before* this check ran: the check's
+// own build, tests and probe all boot the app, and booting it applies the migrations and
+// creates the file. Comparing against a database the gate itself just created would make
+// the fresh-clone case a tautology, so it is the migrations that answer there.
+static int schema_drift(const Config *c, Buf *out, const char **mode_out, bool had_db_before,
+                        i32 *nproblems_out) {
+  if (nproblems_out) *nproblems_out = 0;
+  const char *mode = c->allow_schema_drift ? "allowed" : "off";
+  if (mode_out) *mode_out = mode;
+  Arena *a = arena_new_labeled(512 * 1024, "schema drift");
+  WFacts *F = facts_new(a, ".");
+  // Every model the app declares, once. A `.internal` model has no table by definition,
+  // and a model with no primary key is a request body (`body(T)`) — the report's own
+  // sentence for that shape is "it may be a request body, not a row", so it is not a
+  // table this gate can be wrong about.
+  const char *tables[128];
+  char plural[128][96]; // the table the model does not name itself
+  const WMod *mods[128];
+  i32 nm = 0;
+  for (i32 i = 0; i < F->nmod && nm < (i32)WC_COUNTOF(mods); i++) {
+    const WMod *m = &F->mod[i];
+    if (m->internal) continue;
+    bool pk = false;
+    for (i32 k = 0; k < m->nf; k++)
+      if (m->f[k].pk) pk = true;
+    if (!pk) continue;
+    bool dup = false;
+    for (i32 j = 0; j < nm && !dup; j++)
+      if (!strcmp(mods[j]->name, m->name)) dup = true;
+    if (dup) continue;
+    mods[nm] = m;
+    if (m->table && m->table[0]) {
+      tables[nm] = m->table; // WEBC_MODEL_TABLE said so, and that is the truth
+    } else {
+      // the framework's own derivation (`model.h` sets the same default at boot), so the
+      // gate asks about the table the app will really look for
+      char *derived = wc_snake_plural(m->name);
+      snprintf(plural[nm], sizeof plural[nm], "%s", derived ? derived : m->name);
+      free(derived);
+      tables[nm] = plural[nm];
+    }
+    nm++;
+  }
+  if (nm == 0) {
+    arena_destroy(a);
+    return 0;
+  }
+
+  // Which database: the app's own. A URL this gate cannot read with sqlite says so —
+  // silence would read as "the tables agree".
+  char path[1200] = "";
+  if (!drift_db_path(c, path, sizeof path)) {
+    buf_printf(out, "  schema drift: %s — %s is not sqlite, so the drift comparison cannot see it\n",
+               mode, c->database);
+    arena_destroy(a);
+    return 0;
+  }
+  sqlite3 *db = nullptr;
+  bool have_db = had_db_before;
+  if (have_db) {
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+      buf_printf(out, "  %-14s schema drift: %s — %s could not be opened read-only: %s\n", "schema",
+                 mode, path, db ? sqlite3_errmsg(db) : "no handle");
+      if (db) sqlite3_close(db);
+      arena_destroy(a);
+      return 1; // a gate that could not see must not report agreement
+    }
+  } else {
+    if (sqlite3_open(":memory:", &db) != SQLITE_OK) {
+      buf_printf(out, "  %-14s schema drift: %s — no scratch database\n", "schema", mode);
+      if (db) sqlite3_close(db);
+      arena_destroy(a);
+      return 1;
+    }
+    if (!drift_replay_migrations(db, c->migrations, out)) {
+      buf_printf(out, "  schema drift: %s — the migrations could not be replayed, so the tables\n"
+                      "  %-14s were not compared\n",
+                 mode, "");
+      sqlite3_close(db);
+      arena_destroy(a);
+      return 1;
+    }
+  }
+  buf_printf(out, "  schema drift: %s — models compared with %s\n", mode,
+             have_db ? path : "migrations/ (no database yet)");
+
+  i32 bad = 0;
+  for (i32 i = 0; i < nm; i++) {
+    char have[96][96];
+    i32 nh = table_columns_sqlite(db, tables[i], have, 96);
+    if (nh < 0) {
+      drift_row(out, tables[i], "the gate could not ask for its columns");
+      bad++;
+      continue;
+    }
+    if (nh == 0) {
+      drift_row(out, tables[i], "no such table — run `webc migrate diff --write`");
+      bad++;
+      continue;
+    }
+    const WMod *m = mods[i];
+    for (i32 k = 0; k < m->nf; k++) {
+      const char *col = m->f[k].sql ? m->f[k].sql : m->f[k].name;
+      bool found = false;
+      for (i32 h = 0; h < nh && !found; h++)
+        if (!strcmp(have[h], col)) found = true;
+      if (!found) {
+        drift_row(out, tables[i], "missing column `%s` — run `webc migrate diff --write`", col);
+        bad++;
+      }
+    }
+    // A column the model dropped is still in the table: worth knowing, and not a failure —
+    // the migration that removes it is not one an additive tool can write.
+    for (i32 h = 0; h < nh; h++) {
+      bool known = false;
+      for (i32 k = 0; k < m->nf && !known; k++) {
+        const char *col = m->f[k].sql ? m->f[k].sql : m->f[k].name;
+        if (!strcmp(have[h], col)) known = true;
+      }
+      if (!known) drift_row(out, tables[i], "column `%s` is in the database and not in the model (a note)",
+                            have[h]);
+    }
+  }
+  sqlite3_close(db);
+  arena_destroy(a);
+  if (nproblems_out) *nproblems_out = bad;
+  if (!bad) return 0;
+  if (c->allow_schema_drift) {
+    buf_printf(out, "  %-14s %d table problem%s allowed by \"allow_schema_drift\"\n", "schema", (int)bad,
+               bad == 1 ? "" : "s");
+    return 0;
+  }
+  buf_printf(out, "  %-14s %d table problem%s — `webc migrate diff --write` writes the migration\n",
+             "schema", (int)bad, bad == 1 ? "" : "s");
+  return 1;
+}
+
 static int cmd_check(bool verbose, bool wiring_only, bool json) {
   Config c;
   config_load(&c, ".");
+  // The state the developer is in, read before this check runs anything: `webc build` and
+  // `webc test` both boot the app, and booting it applies the migrations. The drift gate
+  // compares the models with what was already there, or with the migrations when nothing
+  // was — never with a database the check created for itself (spec 3.24).
+  char drift_path[1200];
+  bool drift_had_db = drift_db_exists(&c, drift_path, sizeof drift_path);
   // the fast path: the wiring and style notes only, no build, no tests — the pass an
   // editor runs on save. (`webc check` proper still runs everything.)
   if (wiring_only) {
@@ -7151,6 +7571,8 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
   else if (have_wasm) snprintf(bin_note, sizeof bin_note, "(.webc/app.wasm)");
 
   bool server_half = c.has_sets ? c.server.n > 0 : (c.entry[0] && path_exists(c.entry));
+  // which mode the drift half of the schema stage ran in (`schema drift: off|allowed`)
+  const char *drift_mode = c.allow_schema_drift ? "allowed" : "off";
 
   wcap_begin(&cap);
   int t = cmd_test((TestArgs){0});
@@ -7176,6 +7598,28 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
     Buf probe_out;
     buf_init(&probe_out, nullptr, 8192);
     int sc = run_schema_probe(&probe_out, probes, &nprobes);
+    // …and its second half, after the round-trip: the models against the tables the app
+    // will actually have, from its own database or from its migrations (spec 3.24).
+    i32 drift_problems = 0;
+    int drift = schema_drift(&c, &probe_out, &drift_mode, drift_had_db, &drift_problems);
+    if (drift != 0) sc = 1;
+    // `allow_schema_drift` is the escape hatch for a database that is deliberately behind
+    // the models, and the app's own report half fails on exactly that drift. It fails
+    // *only* on that: a probe failure is a write that did not persist, which no setting
+    // makes acceptable, and a shape the drift gate did not see (a pk-less body) is not
+    // drift either. So the report's verdict is set aside only when the drift half counted
+    // problems and was told to allow them.
+    if (sc != 0 && drift_problems > 0 && c.allow_schema_drift) {
+      bool probe_broke = false;
+      for (i32 i = 0; i < nprobes; i++)
+        if (!strcmp(probes[i].status, "fail")) probe_broke = true;
+      if (!probe_broke) {
+        sc = 0;
+        buf_printf(&probe_out,
+                   "  %-14s the report's drift verdict is allowed by \"allow_schema_drift\"\n",
+                   "schema");
+      }
+    }
     size_t pn = probe_out.n;
     char *schema_out = malloc(pn + 1);
     memcpy(schema_out, buf_cstr(&probe_out), pn + 1);
@@ -7220,6 +7664,12 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
       }
       if (!strcmp(steps[i].name, "routes")) {
         buf_printf(&j, ",\"routes\":%d", nroutes);
+      }
+      // which mode the drift half ran in: a tool that reads the gate should not have to
+      // guess whether a green schema step was comparing anything
+      if (!strcmp(steps[i].name, "schema") && !steps[i].skipped) {
+        buf_puts(&j, ",\"schema_drift\":");
+        jputs(&j, drift_mode);
       }
       buf_puts(&j, ",\"output\":");
       jputs(&j, steps[i].output ? steps[i].output : "");
@@ -7277,7 +7727,10 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
         }
         printf("ok — %d model%s round-tripped", pok, pok == 1 ? "" : "s");
         if (pskip) printf(", %d skipped (no integer primary key)", pskip);
-        printf("\n");
+        // the mode is part of the answer: a green schema step that compared nothing is
+        // the failure this gate exists to prevent, so it says which comparison it made
+        printf("; schema drift: %s\n", drift_mode);
+        if (verbose && st->output && *st->output) printf("%s", st->output);
       } else {
         printf("ok\n");
         // verbose lists what a passing step said: the consistency step's notes (the
@@ -10685,8 +11138,9 @@ static void usage(void) {
   printf("  webc dev                  build, run, reload on save\n");
   printf("  webc serve [--port N] [--host H] [--no-build] [--quiet]\n"
          "                            a release build, served with gzip, no reload\n");
-  printf("  webc test [--filter=suite] [--test=name] [--list] [--macros] [--json] [--watch]\n"
-         "                            run the suites; --watch reruns on change\n");
+  printf("  webc test [suite] [--filter=suite] [--test=name] [--list] [--macros] [--json] [--watch]\n"
+         "                            run the suites; a positional name is --filter=\n"
+         "                            --watch reruns on change\n");
   printf("  webc check [--json]         build, test, doctor, boot, schema, routes, lint\n"
          "  webc explain [--project]     what each build error means in WebC\n");
   printf("  webc seed [--reset]         load content/<table>.json through the app's boot\n");
@@ -10827,6 +11281,13 @@ int main(int argc, char **argv) {
         ta.only = argv[i] + 7;
       else if (strcmp(argv[i], "--test") == 0 && i + 1 < argc)
         ta.only = argv[++i];
+      // `webc test notes` is the same request as `webc test --filter=notes`. It is the
+      // spelling every other runner teaches (`go test ./pkg`), so it is the one a hand
+      // reaches for — and refusing it taught nothing except that the docs and the parser
+      // disagreed. A word that is not a flag names the suite; the W12 error still answers
+      // a name that matches nothing.
+      else if (argv[i][0] != '-')
+        ta.filter = argv[i];
       else
         die("unknown test flag '%s'", argv[i]);
     }

@@ -190,6 +190,9 @@ static str hand_built(Todo *post, const char *const *KEYWORDS) {
   jw_obj_end(&amp;w);
   return jw_finish(&amp;w);
 }</code></pre></div>
+<p>The tree you parsed and the writer you build are the same bytes in both directions: <code>json_encode_val(a, v)</code> writes a <code>JVal</code> back out as text — key order and array order exactly as the tree holds them, numbers spelled the way the tree spelled them (<code>is_int</code> decides between the integer and the float form, so <code>1</code> stays <code>1</code> and <code>1.0</code> stays <code>1.0</code>), strings escaped by the writer's own escaper. That is the one thing a proxy or a re-serialiser needs, and it used to be a hand-written walker in every app, each with its own idea of escaping:</p>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">JParse p = json_parse(a, body);
+str back = json_encode_val(a, p.v);     // the same document, re-encoded</code></pre></div>
 <p><code>jw_obj_in</code> / <code>jw_arr_in</code> are the <code>el(...)</code> pattern applied to the writer: the block closes itself, <code>break</code> and <code>return</code> included. <code>jw_kv_*</code> skips the key <em>and</em> the value when the value is absent, because <code>&quot;datePublished&quot;:&quot;&quot;</code> is not a date — it is a claim a reader has to guess about. <code>jw_str</code> escapes JSON; it does not escape HTML, and the next section is why that distinction has a name.</p>
 <hr>
       <footer class="article__foot"><a class="editlink" href="https://github.com/bumasoft/WebC/blob/main/docs/reference.md" target="_blank" rel="noreferrer">Edit this page on GitHub</a></footer>

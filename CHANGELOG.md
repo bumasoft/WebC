@@ -9,6 +9,34 @@ version may change the surface, and `api.txt` is the diff to read when it does.
 
 ### Added
 
+- **The DX round-3 additions** (measured against a 16k-line port; eighteen friction items, a
+  spec each). The ones an app reaches for: `WC_STR`/`WC_TEXT` (the two coercions, named after
+  what they return — `WC_TEXT` is what `text_of` could not do), `WC_SLIT`/`WC_STRLIST` (a
+  constant-expression string literal and a table of them, so `static const str O[2] =
+  {WC_SLIT("mid"), WC_SLIT("opposite")}` compiles), `buf_view`/`buf_bytes`,
+  `wc_alloc_owned`/`wc_alloc_owned_zero` (the one allocation whose lifetime is the caller's),
+  `attr_b("aria-expanded", on)` (absent when false), `after_patch()` (a `js()` call that lands
+  *after* the render it belongs to), `self_search`/`self_hash`/`set_search`/`query_param`
+  (read the module's own address), `json_encode_val` (a `JVal` tree back to text, key order
+  and number spelling preserved), `fmt_js_num`/`fmt_js_fixed` (ECMAScript `Number::toString`
+  and `toFixed`, checked against a table generated from Node), `ws_recv` (the websocket
+  *receive* half: unmask, fin bit, control frames, reassembly, bounded at 1 MiB) and
+  `wfd_write_deadline`. `text()` also takes twelve arguments now instead of eight.
+- **A form control's state is a property, and the patch stream carries it.** `checked(on)`,
+  `indeterminate(on)`, form `value` and `selectedIndex` are written as DOM properties (`prop`
+  op), because `setAttribute` cannot set them: the browser's dirty flag pins `.checked` after a
+  script write, and `checked=""` reads as *off*. SSR still emits the real `checked` attribute,
+  so the first paint is right, and a render that stops writing a property writes it back.
+- **`classes()` dispatches each argument's type.** It is a C vararg, so a `str` used to
+  compile and reach the attribute as the struct's own bytes — `class="chip \uFFFD\x15\x01"`,
+  a wrong page and no error anywhere.
+- **The stream write has a deadline** (`wc_stream_write_ms`, `WEBC_STREAM_WRITE_MS`, default
+  2000 ms) and `wc_stream_stalls()` counts what it saved. A stream write that cannot land is a
+  peer that is gone, not a peer that is slow: the 30 s park an ordinary response allows is what
+  let five abandoned tabs stall a real engine at `inflight=1`.
+- **A positional patch that swaps shapes says so.** A child of a different shape in the same
+  slot is patched in place — `.empty` becoming `.card` renders empty — so a dev build names the
+  element, once per (was, now) shape pair, and points at `for_each(p, vec, key)`.
 - **`webc check` names a live link that is declared but never opened** (W4).
   `live_connect()` declares, `live_open()` subscribes — omit the second and the stream never
   starts, with no console error, no server request and no diagnostic. The consistency walk now
@@ -29,6 +57,18 @@ version may change the surface, and `api.txt` is the diff to read when it does.
   `ref()`/`refs()` on both halves, no query in the view, and the wasm module resolves — the
   framework's own `refs.c` warns through `log.c` when a relation is read without a prefetch, so
   this is the app that makes that path real.
+
+### Changed
+
+- **A hooked `click` no longer cancels the browser's default on a native control** (D15).
+  `label`, `summary`, `option`, `select` and a self-driven `input` (`checkbox`, `radio`) keep
+  their activation; `a`, `button` and everything else is still the app's. Before this, a
+  hooked checkbox could not be ticked by clicking its label.
+- **`js_str()` returns a NUL-terminated copy** in the current arena; the slice form is
+  `js_value(r)->s`. It used to hand back a pointer with no terminator, so `str_eq` on it read
+  past the value.
+- **`fail()` is `[[noreturn]]`**, so `return fail(404, "not_found", "…")` is the early exit
+  every other framework teaches and still compiles on every path.
 
 ### Fixed
 

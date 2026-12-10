@@ -208,4 +208,31 @@ TEST(a_no_auto_pk_comes_back_under_the_app_key) {
   db_close(db);
   arena_destroy(a);
 }
+
+// ---------------------------------------------------------------- 3.24 the missing migration
+
+TEST(the_probe_cannot_see_a_missing_migration) {
+  // The probe creates every model's table itself, in the scratch database, and that is
+  // exactly what makes it a good test of the write path and a blind test of the
+  // migrations: a model with no migration passes it, and the first write the app makes
+  // dies with `sqlite: no such table` (the AutomatedWheels `aw_book_rows` failure — the
+  // gate was green for two days). The two questions are different, so they are asked
+  // separately: this test pins the difference the CLI's drift half exists for.
+  //
+  // The table ProbeProfile needs is the migration nobody wrote. Every other model's is
+  // there, so the only difference between the report and the probe is the one migration.
+  Arena *a = arena_new(16384);
+  WDB *db = scratch_db();
+  ASSERT_NOT_NULL((void *)db);
+  if (!db) return;
+  ASSERT_TRUE(create_table(db, ProbeTags_modelof()));
+  ASSERT_TRUE(create_table(db, ProbePlain_modelof()));
+  // …the migration's half of the answer: a table the models declare is not there.
+  ASSERT_FALSE(webc_schema_report(db, stdout));
+  db_close(db);
+  arena_destroy(a);
+  // …and the probe's half: the round-trip is green, because it built its own tables.
+  ASSERT_TRUE(webc_schema_probe());
+}
+
 TEST_MAIN()

@@ -35,6 +35,12 @@ Contents
    run time except `webc.json` (the CLI).
 5. **The reason is next to the code.** A non-obvious choice is explained where it is
    made, in the comment above it, and in the page of this reference that covers it.
+6. **A framework name is a name an app may already have taken.** Every new public name is a
+   possible `static` helper in a project that predates it, and the diagnostic for that
+   collision (`static declaration of 'x' follows non-static declaration`) names neither the
+   header nor the framework — it reads as a bug in the app's own file. Prefer stems an app is
+   unlikely to claim (`wc_*` for verbs, a namespace per module), and when a new name is
+   generic enough to be tempting (`frame_free`, `node_add`, `run`), say so in the changelog.
 
 ---
 
@@ -64,9 +70,37 @@ What to use in an app, instead of an arena:
 Text s = fmt("%s/%lld", prefix, (long long)id);  // lives for this scope
 str  v = fmt_s("%s/%lld", prefix, (long long)id); // the same, as a str: no conversion needed
 Text t = text_of(some_str);                       // a str -> Text: a NUL-terminated copy
-str  w = WC_AS_STR(s);                            // a Text, a str or a literal -> str, no copy
+str  w = WC_STR(s);                               // a Text, a str or a literal -> str, no copy
+Text u = WC_TEXT(s);                              // either -> Text, and it names the type it gives
 Text keep = persist(s);                           // lives for the process
+char *own = wc_alloc_owned(64);                   // the heap, owned: pair with wm_free()
 ```
+
+`WC_STR` and `WC_TEXT` are the pair, named after what they return: the byte view, and the C
+string. `WC_AS_STR` is the older spelling of `WC_STR` and still works; `WC_TEXT` is new
+because `text_of` takes a `str` only, so the "I have a `str`, I want a `Text`" direction had
+no macro at all and the compiler error named neither the fix nor the other door.
+
+**The one allocation with a lifetime you can rely on is `wc_alloc_owned`.** `wc_alloc_zero`
+(and `arena_alloc`) take memory from the *current arena*, which means an object built inside
+a request dies with that request — and an object that outlives it keeps working until it
+doesn't, in a place with nothing to do with the code that allocated it. `wc_alloc_owned`
+returns heap memory that belongs to whoever asked, so the question "when does this die" has
+one answer and it is `wm_free`:
+
+```c
+CacheEntry *e = wc_alloc_owned(sizeof *e);          // owned, zeroed? no: see below
+CacheEntry *z = wc_alloc_owned_zero(sizeof *z);     // owned and zeroed
+...
+
+wm_free(e);
+```
+
+The name is deliberately the long one: `wc_alloc_owned` in a diff is visible, and it says out
+loud what `wc_alloc_zero` hides (a borrow from an arena you did not choose). It is not a
+replacement for arenas — request-scoped work should still borrow — it is the safe spelling
+for the handful of objects that are genuinely longer-lived than the scope that makes them,
+like a registry, a connection pool, or an engine's book.
 
 There are two string types and they are both ordinary: **`Text`** is a `char *` that `fmt()`
 returns and that markup helpers accept, and **`str`** is a `{ptr, len}` slice that model
@@ -124,6 +158,31 @@ allocated in the arena `a` — nothing is copied. The separator is matched byte-
 separators that matter in practice that cannot land inside a codepoint (an ASCII byte never
 occurs inside a multi-byte UTF-8 sequence, and UTF-8 is self-synchronizing), and a separator
 made purely of continuation bytes is the documented exception.
+
+**A `str` you need as a constant.** `str_lit("m5")` is a compound literal: fine as a value,
+not a constant expression, so a static table of them has no spelling that reads naturally —
+`static const str O[] = {"mid", "opposite"}` is read as four fields and fails with
+*"incompatible pointer to integer conversion initializing 'size_t'"*, which points at the
+string and not at the missing `{.p, .n}`:
+
+```c
+static const str ONE[2] = {WC_SLIT("mid"), WC_SLIT("opposite")};   // a table of literals
+WC_STRLIST(FRAMES, "m5", "m15", "h1", "d1");                       // the table and a VecStr over it
+for (i32 i = 0; i < FRAMES.n; i++) use(FRAMES.at[i]);
+```
+
+`WC_STRLIST` declares `FRAMES_items` (the array) and `FRAMES` (a `VecStr` pointing at it), so
+a settings/enum/timeframe list is one line and iterates with the collection verbs of §3. Both
+live in the object file: no arena, no boot-time setup.
+
+**An opaque type comes back as a pointer, never by value.** A header that declares
+`typedef struct AwSettings AwSettings;` and then `AwSettings aw_settings_parse(str)`
+does not compile for anyone who calls it — a return by value needs the complete type, so
+every caller re-declares the struct, and the "opaque" header only hides the layout from
+nobody. The pair is: an opaque type is handed back as `AwSettings *` (the handle owns its
+storage; the doc names what frees it), or the type is complete and the value can travel.
+There is no third shape, and the error when you try it (`incomplete type … is not
+assignable`) names the return, not the typedef.
 
 **Errors.**
 
@@ -197,6 +256,18 @@ VecF64 *means = vec_new(f64);        // a collection of pointers: vec_new(Story)
 apps wrote the three lines by hand. The paste now lands on the prelude's own type. The other
 direction is a redeclaration (`Vec(str)` would declare `Vecstr` a second time), so a primitive
 collection is *named*, never re-declared: `Vec(i64)` is what `webc lint` reports.
+
+**Reading a builder as bytes.** `buf_str(&b)` is the `str` view of a builder; the other two
+readers are the ones that keep coming up, and both used to need a cast:
+
+```c
+str   v = buf_view(&b);     // the same bytes as buf_str, named for a read-only view
+Bytes y = buf_bytes(&b);    // the same bytes as an owned-bytes type, for a signature that wants one
+```
+
+The difference is not the bytes, it is the type: a `Bytes` is a `{data, len}` pair whose data
+is `char *`, and a function that takes one (`res_bytes(200, ...)`, a hash, a socket write)
+cannot take a `str` without a cast that turns off the check the type was carrying.
 
 **The argument is the collection, not its address.** A value goes as `&todos`, a
 `VecTodo *` from `db_all()` goes as it is — one `&` too many is a `VecTodo **`, and that
@@ -491,6 +562,18 @@ static str hand_built(Todo *post, const char *const *KEYWORDS) {
 }
 ```
 
+The tree you parsed and the writer you build are the same bytes in both directions:
+`json_encode_val(a, v)` writes a `JVal` back out as text — key order and array order exactly
+as the tree holds them, numbers spelled the way the tree spelled them (`is_int` decides
+between the integer and the float form, so `1` stays `1` and `1.0` stays `1.0`), strings
+escaped by the writer's own escaper. That is the one thing a proxy or a re-serialiser needs,
+and it used to be a hand-written walker in every app, each with its own idea of escaping:
+
+```c
+JParse p = json_parse(a, body);
+str back = json_encode_val(a, p.v);     // the same document, re-encoded
+```
+
 `jw_obj_in` / `jw_arr_in` are the `el(...)` pattern applied to the writer: the block closes
 itself, `break` and `return` included. `jw_kv_*` skips the key *and* the value when the value
 is absent, because `"datePublished":""` is not a date — it is a claim a reader has to guess
@@ -550,8 +633,28 @@ the spec are all spelled out in `task.h` (`mutex_lock`, `rwlock_rlock`, `once_do
 `waitgroup_wait`, `Chan(T)`/`chan_new`/`chan_send`/`chan_recv`).
 
 **Stack size** is 256 KiB per task and not configurable at run time. There is no
-guard page (see [limits](#limits)); a runaway recursion faults instead of being
-diagnosed.
+guard page (see [limits](#limits)); a runaway recursion faults instead of being diagnosed.
+256 KiB is generous for a handler and *not* generous for a local array: `char buf[512 * 1024]`
+on the stack of a task is the same fault with no recursion in sight, and the number that
+matters is the one in the frame, not in the heap. Keep anything past a few kilobytes in the
+arena (`fmt`, a `Buf`) or on the heap (`wc_alloc_owned`) — and if a frame does overflow, the
+fault address in the crash is *near* the stack base rather than far from any allocation, which
+is the clue that it is a stack and not a heap bug.
+
+**Two preprocessor names are the framework's, and both can collide with a system header.**
+`select(...)` is a statement macro (§6) and libc has `select(2)`; `bind(...)` wires a signal
+and `<sys/socket.h>` has `bind(2)`. Include the system header first — `<webc/…>` is meant to
+come last — or define `WEBC_NO_SELECT_MACRO`/use `select_wait` directly. The error when the
+order is wrong is a parse error inside the system prototype, which names neither header.
+
+**A channel knows its element size, and the typed verbs check it.** `chan_new(T, cap)` records
+`sizeof T`; `chan_send(ch, v)` and `chan_recv(ch, out)` pass that size to
+`wchan_send_typed`/`wchan_recv_typed`, which panic by name when a channel of `i64` is handed
+the address of an `i32` (`chan_send of a 4-byte value on an 8-byte channel`) instead of
+copying four bytes of an eight-byte slot. The untyped `wchan_send(c, &v)` is still there for
+the framework's own internals and takes no size at all, so a hand-rolled send has no check to
+make: `chan_new`/`chan_send` is the spelling, and `WEBC_CHAN_DEFINE(Name, prefix, T)` declares
+the typed pair for a type that has no macro yet.
 
 ---
 
@@ -575,6 +678,13 @@ app names; `path_i64(name)`, `query_i64(name, d)`, `req_query_bool(name, d)` are
 they stand for. Then `query(name)` (the raw `str`, for a value that may be binary),
 `header(name)`, `cookie(name)`, `req->body`, `req->peer`, `req->request_id`, `req->arena`.
 
+The `str` ones are a slice of the request, not a string: the bytes are **not** NUL-terminated,
+so `str_eq` is the comparison and `printf("%.*s", (int)v.n, v.p)` is the print. Two of them
+read as if they were text and are not — `cookie()` and `header()` — so each has a `_text`
+door that copies into the request's arena and hands back a `Text`:
+`cookie_text(name)` and `query_text(name)`. A `Text t = cookie("token")` does not compile,
+which is the good outcome; `strcmp(cookie("token"), want)` does, and is a bug.
+
 `req`, `path*`, `query` and `body` are the *handler's* names: `req` is not a macro — it is the
 parameter name of the function the route macro generates. A helper a handler calls must use
 `webc_req_current()`; `path()`, `query()` and `body_try()` bind the current request per task,
@@ -591,6 +701,7 @@ Responses — one spelling each, and `text`/`html` take a C string or a `Text` a
 | `text(status, s)` / `html(status, s)` | `text/plain` / `text/html` |
 | `page(View, ctx)`, `page_with(status, View, ctx)` | a view inside the shell |
 | `res_error(status, code, msg)` | an error body in the shape the client expects |
+| `fail(status, code, msg)` | the same, as a statement: unreachable by design, so it *is* the end of the handler |
 | `redirect(url)` | 303 with a `Location` |
 | `res_file`, `res_download`, `res_bytes`, `res_stream`, `res_sse`, `res_upgrade` | the rest |
 | `res_cookie`, `res_header(_str)` | a header on the response |
@@ -605,6 +716,12 @@ return (wc_body_is_form() ? redirect(\"/\") : json(200, Card, k));   // == wc_bo
 Bodies: `TRY_BODY(Model, var)` parses JSON, `TRY_FORM(Model, var)` parses
 `application/x-www-form-urlencoded`; both validate with the same code the browser
 would run, and return 422 with `{error, message, status}` on a failure.
+
+`fail(status, code, msg)` is `[[noreturn]]`, so `return fail(404, "not_found", "…")` reads
+as the early exit every other framework teaches and still compiles clean: a function that
+returns a `Response` needs a `Response` on every path, and a `noreturn` call *is* one.
+Written the other way (`fail(...); return res_error(...)`) the same handler compiles on one
+compiler and warns on the next, and the two spellings drift.
 
 Typed extractors take the model's name and fail the *request* on bad input (400
 `invalid_body` for malformed JSON, 422 `invalid_form` for a form that parses but does
@@ -806,6 +923,15 @@ res_cookie(res, "theme", "dark", "Max-Age=31536000");
 res_cookie(res, "session", token, "HttpOnly; SameSite=Lax");   // exactly once each
 ```
 
+Reading one back is `cookie(name)` — a `str`, like the rest of the request's bytes — or
+`cookie_text(name)` when what you want is a C string:
+
+```c
+str token = cookie("aw_token");             // the slice, no copy
+Text label = cookie_text("aw_token");       // the same value, terminated, one copy
+Text missing = cookie_text("nope");         // "" — absent is empty, never null
+```
+
 ---
 
 ### 7d. A stream that stays correct: the SSE pattern
@@ -859,6 +985,43 @@ static void stream_run(Response *r, void *vp) {
 }
 ```
 
+**A websocket that has to be read.** `res_upgrade` hands a handler the socket and
+`ws_send_frame` writes one frame, but the receiving half — the unmask, the fin bit, the
+control frames, the extended lengths, the reassembly — is RFC 6455 §5 and it was in every app
+in a slightly different shape. `ws_recv` reads one *message*:
+
+```c
+GET("/ws") {
+  return res_upgrade([](i32 fd) {
+    WsFrame f;
+    for (;;) {
+      if (ws_recv(fd, &f, 30000)) { handle(f.payload); continue; }   // text or binary
+      if (f.opcode == 0x9 || f.opcode == 0xA) continue;              // ping answered, pong seen
+      break;                                                        // closed, timed out, refused
+    }
+  });
+}
+```
+
+`ws_recv(fd, &out, timeout_ms)` returns `true` for a data message (`f.payload` is the whole
+message, `f.opcode` 0x1 text or 0x2 binary, `f.fin` true — a fragmented message is
+reassembled), and `false` for everything else with `out->opcode` saying which: `0x9`/`0xA` a
+ping (a pong has already been written) or a pong, `0x8` the peer's close (the reply has been
+written), `0x0` a timeout, an EOF or a refusal. A ping between fragments is answered and the
+message carries on. `timeout_ms` is the deadline for the *message*, not for each fragment.
+
+Every refusal is made before a byte is allocated: an unmasked client frame (a browser always
+masks — an unmasked frame is not a browser), a set RSV bit, a reserved opcode, a
+continuation with nothing to continue, a fragmented control frame, a control frame over 125
+bytes, and any frame or message past `WC_WS_MAX_FRAME` (1 MiB, `#ifndef`-overridable). Each
+sends the RFC's close code first (1002 protocol error, 1009 too big) so a well-behaved peer
+does not wait on a socket this side is dropping; the helper never closes the fd, because it is
+the handler's.
+
+The payload is allocated in the current arena, so a request arena means "this request".
+SSE is still the recommended path for live *updates* (§7b's stream, and §13d's `WLive`); a
+websocket is the escape hatch for a conversation that goes both ways.
+
 - The client half is `webc_subscribe("/api/stream", "sync", on_frame)`; a frame the
   bridge does not know by name (the `ping` above) is ignored, which is what heartbeats
   want. Decode frames into a private generation arena and `persist()` anything that
@@ -867,6 +1030,17 @@ static void stream_run(Response *r, void *vp) {
   fails, which the heartbeat bounds to one interval.
 - A stream parks its task on the channel and on writes; the stall monitor does not
   count it (it is a streamed response, not a stuck handler).
+- **A stream write has a deadline, and a write that misses it ends the stream.** An ordinary
+  response may park thirty seconds on a slow reader, because a slow reader will eventually
+  read; a stream's peer is a browser tab that may already be gone, and the only thing in the
+  loop that notices is the write. Two seconds (`WEBC_STREAM_WRITE_MS` to change it) is the
+  budget for one frame, headers included, and a frame that cannot land closes the stream: the
+  pump returns, the room loses one subscriber, the worker is free. The alternative is not a
+  hung tab, it is a hung *engine* — five abandoned tabs stalled a real server at
+  `server stalled served=122 inflight=1`, with the SSE pump holding the last worker and the
+  keepalive retrying the same thirty-second park every fifteen seconds. `wc_stream_stalls()`
+  is the count, and the first one logs once with its own message so the cause is in the log
+  rather than inferred from a stalled counter.
 
 ### 7e. A file, and the part of it the client asked for
 
@@ -1481,6 +1655,24 @@ reviewer asks, each one a grep with a rule narrow enough not to lie.
 Comments are skipped: prose that mentions an idiom is documentation, not a use of it. Notes
 do not fail the check; only an error does.
 
+**A hook name that is computed at run time is declared, not guessed.** The walk reads
+`named("…")` lexically, so `if (id) named(id ? "f_sy" : "f_tf")` used to make every bind to
+either name report *"bind to a name no view declares — the control cannot fire"*: an error
+about the app for something the checker could not see. Now a non-literal `named(...)` is a
+note that names its own file and line instead, and the way to make the wiring checkable again
+is to say what the names are:
+
+```c
+// webc:hook f_sy
+// webc:hook f_tf
+if (id) named(id ? "f_sy" : "f_tf");
+```
+
+A `// webc:hook <name>` line is a declaration like any other `named("…")`: the binds resolve,
+the "cannot read" note is silent, and the pair of names is checkable. This is the same trade
+`bind_soft()` makes for a control that is only sometimes rendered — the check keeps its teeth
+for a name nothing declares, and the names a person declared are the ones it cannot read.
+
 `seed_from_json(Model, "content/stories.json")` is the single-table form and returns the
 rows inserted; a second call on a non-empty table inserts nothing, so a seed in `webc_boot`
 does not double the site. Rows are parsed and validated by the model, so a fixture that
@@ -1502,6 +1694,32 @@ prints what is missing *and the statement that fixes it*:
 `webc check` runs it; a model marked `WEBC_MODEL_INTERNAL` (the framework's own `RowId`)
 owns no table and is skipped — and `WEBC_ROW` is that same macro with a name that says why
 (§4).
+
+**The check's schema stage has two halves, and only the second one can see a missing
+migration.** The report above creates every model's table in a scratch database and
+round-trips a row — which proves the model is coherent, not that the app has the table. The
+second half compares the models with the tables the app will **actually** have: its own
+database, opened read-only, or — when there is no database yet, which is what a fresh checkout
+looks like — `migrations/*.sql` replayed into a scratch one. A model with no migration, or a
+field with no column, fails the gate:
+
+```
+  schema drift: off — models compared with migrations/ (no database yet)
+  schema         book_rows: no such table — run `webc migrate diff --write`
+  schema         trades: missing column `stop_source` — run `webc migrate diff --write`
+  schema         trades: column `legacy_note` is in the database and not in the model (a note)
+  schema         2 table problems — `webc migrate diff --write` writes the migration
+```
+
+A column the database has and the model does not is a note, not a failure (it may be
+deliberate, and dropping it is a data decision). **The check never applies a migration** —
+`webc migrate` is the command that does. If the database is deliberately ahead of the models,
+`"allow_schema_drift": true` in `webc.json` keeps the lines and passes the gate; the first
+line of the stage always says which comparison was made (`off` or `allowed`), so "the schema
+is fine" is never a guess, and `webc check --json` carries it as `"schema_drift"` on the
+schema step. A non-sqlite `DATABASE_URL` says it cannot see the drift; a database that exists
+but cannot be opened read-only **fails**, because a gate that cannot see must not report
+agreement.
 
 ### 9b2. The migration the models imply: `webc migrate diff`
 
@@ -1701,6 +1919,15 @@ VecStory *fresh = db_all_ordered(db, Story, "published desc");  // a miss again:
 
 `/* cache */ select …` overrides the volatile rule for a statement you measured, and a number in
 the hint is that statement's TTL: `/* cache 250 */`.
+
+**A cache of your own is only a cache if `load()` rebuilds what `derive()` built.** The query
+cache above stores result sets, so it cannot get this wrong; the cache every app writes by hand
+can, and does. A symbol cache that stores the rows but not the face→symbol index it derives
+comes back *looking* loaded and answers "no symbol details" for every restored entry until a
+live refresh happens to run — a cache that is worse than no cache, because the app believes it.
+The rule is one line: **whatever `derive()`/`index()`/`build()` produces from the data is part
+of what you cached, or it is rebuilt in `load()`** — persist it beside the rows, or rebuild it
+there, but never assume the first request will notice.
 
 Invalidation is a **generation counter per table**, not a tag set and not `SCAN`: a write does
 `INCR webc:{<app>}:g:<table>` (one hop, O(1), atomic across processes), and a cached read's key
@@ -2103,7 +2330,9 @@ static void view(WBuild *b, void *ctx) {
 ```
 
 - `el("tag") { ... }` opens an element with a cleanup-linked builder.
-- **`text()`**: one argument is a *value*, two or more are a format.
+- **`text()`**: one argument is a *value*, two or more are a format — up to **twelve**, and
+  past that it is a compile error that says so rather than a silent truncation (a view that
+  needs more should build the row in a loop, or `fmt()` first and pass one value).
   `text(story->title)` prints the title; `text("%s/%d", a, b)` formats. The count is the
   whole distinction and it is decided at compile time, because a rule that treats every first
   argument as a format turns `text("100% organic")` into `1000rganic` and
@@ -2113,7 +2342,20 @@ static void view(WBuild *b, void *ctx) {
   `attr("width", 640)`, `attr_i("n", i)`, `class_("card lead")`, `style("width:50%")`,
   `id_("reader")`, `href(url)`, `src(path)`, `alt(t)`, `title_(t)`, `role(r)`, `rel(r)`,
   `lang(l)`, `target(t)`, `value_(v)`, `name(n)`, `placeholder(p)`, `type_(t)`,
-  `required()`, `checked(on)`, `disabled(on)`.
+  `required()`, `checked(on)`, `indeterminate(on)`, `disabled(on)`, `selected(on)`,
+  `attr_b("aria-expanded", on)`, `value_(v)`.
+
+  **Three of those are not attributes.** `checked`, `indeterminate`, `value` (as a form
+  state) and `selectedIndex` are DOM *properties*, and an attribute cannot set them: the
+  browser's own dirty flag pins `.checked` after script writes it, so a patch stream made of
+  `setAttribute` calls is silently stale from the second interaction onward, and
+  `checked(true)` used to render `checked=""` which the applier read as *off*. The render
+  writes the property, the first paint still emits the real `checked` attribute (so SSR HTML
+  is a correct starting state), and a render that stops writing one writes it back. `disabled`,
+  `selected` and `required` stay attributes, because those *are* the DOM's own state.
+  `attr_b` is the present-when-true/absent-when-false attribute for everything that only
+  means something by existing (`aria-expanded`, `hidden`, `open`): `attr("x", false)` writes
+  `x="false"`, which is present and reads as true to every ARIA consumer.
   A style is a declaration list, never a format: `%` in `width:50%` is a value.
   Each of the formatted ones has a `_fmt` companion that formats for you:
   `class_fmt("row row-%d", i)`, `style_fmt("--cols:%d", n)`, `attr_fmt("data-id", "%d", id)`,
@@ -2184,6 +2426,27 @@ static void view(WBuild *b, void *ctx) {
   `for_each_ptr` is the same iteration with no keyed scopes at all.
 - `page(View, ctx)` renders HTML with `data-wc` / `data-on-*` anchors; the bridge adopts
   those nodes on the client without creating any.
+- **A child in the same slot is patched in place, whatever shape it is.** Siblings are matched
+  by position, so a placeholder that turns into content — `<div class="empty">` becoming
+  `<div class="card">` when the first row arrives — keeps the *placeholder's* node: its
+  classes change, its children are matched against the placeholder's (usually none), and the
+  card renders empty with nothing in the console. There is no error to raise, because from
+  the stream's point of view a patch is a patch; what the framework can do is say which
+  element it happened to, in development, once per (was, now) pair:
+
+  ```
+  [webc] <div.empty> became <div.card> inside #grid and the old node was patched in place —
+         children are matched by position, so a placeholder that turns into content keeps the
+         placeholder's node. Key the children with for_each(p, vec, key), or give each
+         branch its own element
+  ```
+
+  Two ways to make it right: give the branch its own element (`if (n) { el("div"){...} }
+  else { el("div"){...} }` at the *same* level is the trap — wrap each side, or key it), or
+  render the collection with `for_each`, where the key decides identity and a row is never
+  patched into another row's slot. The report fires only when the first class token **and**
+  the children both changed, so a modifier on the same kind of element (`card` → `card
+  selected`) says nothing.
 
 ### 12f. Numbers, money and text you build
 
@@ -2205,6 +2468,28 @@ All five return `Text` — a string that lives as long as the current scope, lik
 so they nest in `class_fmt`, `attr_fmt`, `href_fmt` and each other, and none of them
 allocates heap. `fmt_pct` takes a *fraction*: `0.0421` is `4.2%`, and the one caller that
 had it backwards is now a compile-time-looking mistake instead of a page that says 0%.
+
+**A number that has to look the same in both halves is `fmt_js_num`.** A view and the
+browser half of the same app print the same score, price or coordinate, and `%g`, `%.17g` and
+`%.1f` are not the language the browser half is written in — they say `1.0000000000000000e+00`,
+`nan` and `0.2` where JavaScript says `1`, `NaN` and (for `toFixed`) `0.3`:
+
+```c
+text(fmt_js_num(1.0 / 3.0));      // "0.3333333333333333"  — the shortest digits that round-trip
+text(fmt_js_num(1e21));           // "1e+21"               — the exponential threshold is JS's
+text(fmt_js_num(1e-7));           // "1e-7"
+text(fmt_js_fixed(2.675, 2));     // "2.67"                — the double is 2.67499999…, and so is JS's
+text(fmt_js_fixed(0.25, 1));      // "0.3"                 — halves away from zero, not to even
+```
+
+`fmt_js_num` is ECMAScript `Number::toString`: the shortest digit string that parses back to
+the same double, `1e+21` and `1e-7` as the ends of the fixed range, `NaN`/`Infinity`/
+`-Infinity`, and `0` for negative zero. `fmt_js_fixed(v, d)` is `toFixed(d)`: exactly `d`
+decimals, rounded on the value's exact decimal expansion (so `9.995` and `1.005` come out
+`9.99` and `1.00`, as they do in the browser, rather than the `10.00` and `1.01` a multiply
+and a round would give). Both are checked against a table generated from Node
+(`tests/fixtures/js-num.jsonl`, one line per `String(n)`/`toFixed(d)` with the double's exact
+bits), so the answers are the language's and not this framework's opinion of them.
 
 An attribute that is a *list* of numbers — `points`, `d`, `stroke-dasharray` — is built with
 a string builder instead of six `snprintf` calls into a scratch buffer:
@@ -2822,12 +3107,35 @@ name, focus that moves into it after the batch, and a way out that does not need
 `overlay_esc(close_action)` is the Escape key. `drawer` is the same contract with another
 class, because where the box sits is a stylesheet's business.
 
+**The overlay owns its own DOM.** `dialog()` renders `<dialog class="dialog">` (and `drawer`
+another class) inside a `.scrim`, and those class names are the contract: a stylesheet written
+for `#modal .panel` will find nothing to style, and the result is a working dialog that looks
+like unstyled HTML. If your CSS already describes a modal, write that markup yourself and
+toggle a class — `dialog()` is for the app that has no modal styling yet, and the way to use
+it is to style `.dialog`/`.scrim` (or pass a class through `O`), not to expect your own names.
+
 The backdrop and the panel are **siblings**, not parent and child. A scrim that wraps the
 panel cannot tell a click outside from a click inside — the bridge gives every event in a
 hook's subtree to that hook — so a `<form>` inside a dialog submitted nothing and closed the
 dialog instead. The backdrop carries the close hook; the panel carries an `id` (the focus
 target) and no hook at all, which makes it a boundary. `examples/board`'s new-card dialog is
 the case that found it.
+
+**A `<select>` whose options come from a table.** The option list and the default are the two
+places a hand-written select goes wrong — the value is a number, the label is text, and the
+default has to *mark* the option rather than be spelled as a value:
+
+```c
+WC_STRLIST(TIMEFRAMES, "m5", "m15", "h1", "d1");        // the table, one line (§2)
+for (i32 i = 0; i < TIMEFRAMES.n; i++)
+  el("option") { attr("value", TIMEFRAMES.at[i]); attr_b("selected", str_eq(TIMEFRAMES.at[i], def));
+                 text(WC_STR(TIMEFRAMES.at[i])); }
+```
+
+`attr_b("selected", …)` is the present-when-true attribute: a select reads *presence*, and
+`attr("selected", false)` writes `selected="false"` — present, and therefore selected. The same
+shape is what an enum default needs: compare the option to the default with `str_eq` and let
+`attr_b` do the writing.
 
 **`form`** — the form drawn from the model that validates it. `form_fields(&f)` walks the
 model, so the input's kind, its bounds, its label and its error all come from one
@@ -2904,9 +3212,17 @@ live_broadcast("board", key, doc);             // in the handler, after the writ
 GET("/sse/board/:id") { return live_join("board", path("id"), doc, "doc"); }
 
 // client: the same room, through the store that already exists
-action(ready) { live_connect("/sse/board/7", "doc", on_doc); }
+client_main { live_connect("/sse/board/7", "doc", on_doc); }   // declares the link
+action(ready) { live_open(); }                                 // subscribes, after the page's data
 live_presence(&here);                          // the head count lands in a signal
 ```
+
+`live_connect` declares a link and `live_open` subscribes it: two calls, and only the first ends
+in a comment. Declaring without opening is a room that never starts — no request, no console
+error, nothing to see — which is why `webc check` notes the omission and the glue warns once,
+after the first user event (when the ready slots have already fired). The canonical order is
+`live_connect()` in `client_main`, because it is a declaration, and `live_open()` from
+`on_ready`, so the stream starts after the page's own data rather than racing it.
 
 `live_join` streams: the seed first (so a tab that opens late is never blank), then a
 presence frame per head-count change, then one document frame per change, and a comment
@@ -3343,6 +3659,57 @@ batch; `WebC.dispatch(name[, event])` fires the action a view named with `named(
 with the context the listener was attached with. Both are for the click that does not
 come from the DOM — a keyboard shortcut, a voice command, another script.
 
+**`js_str` is a C string.** A `WJs` holds its text as a slice into the decoded payload, so
+`js_str(r, "untitled")` used to hand back a pointer with no terminator: `str_eq` on it read
+past the value, `printf("%s")` on it printed whatever followed, and both compiled. It now
+returns a NUL-terminated copy in the current arena and the slice form is still there as
+`js_value(r)->s`. The two differ in cost, not in meaning: a copy for the C string, no copy
+for the span.
+
+**`js()` inside an action runs before that action's render.** The patch batch is the last
+thing an action produces, so a DOM write from an action body was overwritten a moment later
+by the render it had not yet asked for — the classic case is a `checked` you set and watched
+go back. `after_patch()` runs the same call one render later:
+
+```c
+action(pick) {
+  set(choice, i);                       // the render this changes is queued
+  after_patch("focus", "#choice");      // and this runs after its patch lands
+}
+```
+
+`after_patch(path, …)` takes the same arguments and `_Generic` dispatch as `js()`, and up to
+`WC_JS_AFTER_MAX` (16) queued calls per drain; `WC_AFTER1(…WC_AFTER4)` are the named hoists
+for the calls that need C variables of their own. The queue drains when the batch is written,
+and a deferred call that queues another gets a few further rounds (8), not a cycle. Anything
+that must survive longer than the drain belongs in a signal.
+
+**A hooked click no longer cancels the browser's own behaviour** unless it is a control the
+app clearly owns. The bridge used to `preventDefault()` every click event it dispatched, which
+is right for `<a href>` (the app does the navigation) and wrong for everything a browser
+activates *after* the click handler: a `<label>` around a checkbox toggles it, `summary`
+opens a `details`, `option` selects in a `select`, and taking those over left a hooked
+checkbox that never ticked. The decision is per event target now — `label`, `summary`,
+`option`, `select` and a self-driven `input` (`checkbox`, `radio`) keep their default; `a`,
+`button` and everything else is the app's.
+
+**The address the module was loaded from is readable, and `?token=` is not `?csrf_token=`.**
+A client that has to re-read its own query string (a page open with `?token=…` that must keep
+it across a `pushState`, a dev harness with flags) had to write the parse again:
+
+```c
+str q = self_search();                       // "?token=aw-local", or ""
+str h = self_hash();                         // "#frag", or ""
+set_search(WC_STR(q));                       // history.replaceState, no navigation
+str token = query_param("token", str_lit(""));   // decoded, whole-name match, "" default
+```
+
+`query_param` matches the *whole* name — a hand-written `strstr(q, "token=")` on
+`?csrf_token=…` reads the wrong value, and that is a security bug in the app, not a style
+one — percent-decodes (`%2F` is `/`, `+` is a space) and takes the query with or without its
+leading `?`. `query_param_in(q, name, dflt)` is the same parse against a string the app
+already has, for a URL read out of a header or a cookie.
+
 The low-level form is still there and still the ABI: `js_call(path, args_json)` returns
 JSON text, and `js_get_str`/`js_get_bool` keep their defaults. On a server build every
 call answers "undefined" and `js_available()` is `false`, so one file can be both halves.
@@ -3465,6 +3832,13 @@ ARIA threaded: `switch_(hook, on, label)`, `seg(hook, on, label, count?)`,
 `classes("row", cond ? "sel" : NULL)` for conditional class names without a format
 string. Opt-in include, markup only.
 
+`classes` is the one markup helper whose arguments are *not* checked by the compiler: it is
+a C vararg, so `classes("chip", s)` with a `str` `s` used to compile and reach the attribute
+as the struct's own bytes — `class="chip \uFFFD\x15\x01"`, a wrong page and no error
+anywhere. Each argument is now dispatched on its type first (`str` becomes a `Text`, which a
+render has an arena for; a `Text`, a literal and a `NULL` pass unchanged), so the only way to
+get a class list wrong is to pass something that is not a string at all.
+
 **The browser half, tested without a browser** — `#include <webc/client_test.h>`:
 `CLIENT_TEST`, `client_dispatch("row", "click")` (the view must have rendered once),
 `client_press("meta+k")`, `client_type("dest", "LHR")`, and `EXPECT_SIGNAL(live, 1)`.
@@ -3525,14 +3899,26 @@ is relative to the file that writes it.
 | `database` | string | a URL: `sqlite:./data/dev.db`, `postgres://…` |
 | `migrations` | string | the migrations directory (default `./migrations`); handed to the binary as `WEBC_MIGRATIONS` |
 | `port` | number | the port `webc dev` serves on |
-| `cflags`, `ldflags` | string | extra compiler / linker flags, space separated |
+| `cflags`, `ldflags` | string | extra compiler / linker flags, space separated (they come *after* the framework's own, so a `-Wno-error=` here wins — see below) |
 | `server`, `shared`, `client` | list | the three file sets — one path, one set; a path may name a file in any folder |
 | `dev` | object | `port` (the reload socket), `connect` (origins to proxy: one string or a list) |
 | `boot` | object | the page shell: `title`, `lang`, `icon`, `css`, `el`, `portal`, `data`, `wasm`, `hydrate`, `inline`, `html` |
 | `csp` | object | the Content-Security-Policy: `img_src` (a list, default `'self' data:`), `script_src` (a list, default `'self'` + the page's nonce), `no_default` (the app writes the header itself) |
 | `not_found` | string | an HTML file a browser gets for a URL nobody routed, e.g. `public/404.html` |
+| `allow_schema_drift` | bool | let `webc check`'s schema stage pass when the database is deliberately ahead of the models (§9b) |
 | `lint` | object | `exempt`: up to 16 path suffixes `webc lint --all` leaves alone (§13g) |
 
+
+**The warning that catches a silent initialiser is an error, on purpose.** App sources are
+compiled with `-Wmissing-field-initializers -Werror=missing-field-initializers`, because the
+initialiser it catches is the one that has cost the most: a designated initialiser that leaves
+a `str` field out (`(AwResult){ .message = fmt(…) }` — the `.p`/`.n` stay zero, and the string
+reads as empty) compiles clean and fails a long way from where it was written. `cflags` comes
+last on the command line, so an app that genuinely wants the warning rather than the error says
+`"cflags": "-Wno-error=missing-field-initializers"`, and `webc doctor` prints which of the two
+policies is in force (`warnings  a partial initializer is an error …`). A `-w` in `cflags`
+relaxes it too, and is also visible there — that is the point of the line: the one report whose
+job is "what is my build" should not leave a decision invisible.
 
 ### 13f. `webc.json`: the 404 page and the policy
 
@@ -3622,12 +4008,15 @@ webc serve [--port N] [--host H] [--no-build] [--quiet]
                             framework's own chain over public/ and .webc/app.wasm; a
                             project with a server half is built and exec'd, and gzips
                             through the framework's default chain
-webc test [--filter=suite] [--test=name] [--list] [--macros] [--json] [--watch]
+webc test [suite] [--filter=suite] [--test=name] [--list] [--macros] [--json] [--watch]
                             build and run every tests/*_test.c plus the JS bridge test;
-                            --filter picks suites (and runs them whole), --test narrows
-                            by test name, --list prints the suites, --macros type-checks
-                            every public DSL construct for both targets, --watch reruns
-                            whenever src/, tests/ or webc.json changes
+                            a positional suite name and --filter are the same request
+                            (`webc test notes` runs the suites whose file matches notes,
+                            whole) — --filter used to be the only spelling, so the
+                            documented `webc test notes` answered "unknown test flag";
+                            --test narrows by test name, --list prints the suites, --macros
+                            type-checks every public DSL construct for both targets,
+                            --watch reruns whenever src/, tests/ or webc.json changes
 webc check [--json]        build + test + doctor + boot + schema + routes + lint, one line
                             each (boot and schema are skipped for a browser-only app — a
                             `client` set and no `server` set has no binary to run).
@@ -4099,6 +4488,22 @@ way `webc build` finds them) with `main` renamed, so the routes are the real one
 the state is built by calling the app's own `webc_boot()` from `TEST_SETUP()`
 (`<webc/app.h>`). `examples/todo` and `examples/accounts` are the worked examples:
 8 and 7 tests, real database, real sessions, no socket.
+
+**One source that does not compile no longer stops the run.** The app's sources are compiled
+fail-soft into `.webc/tests/obj/`, and each object is cached on its source's *content hash*,
+so an unchanged tree compiles nothing — whatever a checkout, a `cp -R` or a detached worktree
+just did to every timestamp — while an edit invalidates exactly one object. (The object's name
+comes from its path, not its position: numbering them by index renamed every object behind an
+inserted file, which is why a cache that looked fresh recompiled anyway.) A suite that needed
+the broken file says so by name and does not run:
+
+```
+suite notes: blocked by src/wip.c (does not compile)
+```
+
+and the other suites still run and still report. The exit code is non-zero either way — the
+point is that a work-in-progress file stops being a reason to learn nothing about the other
+twenty tests.
 
 ### 14b1. The test client: a jar, a form encoder, and the row
 

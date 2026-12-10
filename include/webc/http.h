@@ -394,7 +394,12 @@ Text req_param_text(Request *r, const char *name);
 #define header_str(name_) req_header(webc_req_current(), (name_))
 #define header_i64(name_) req_header_i64(webc_req_current(), (name_), 0)
 #define header_i64_or(name_, d_) req_header_i64(webc_req_current(), (name_), (d_))
+// `cookie()` is a `str`, like `query()` and `header()`: a cookie value is a byte string and
+// the slice is the parser type. The name reads like a string, which is why the pair is spelled
+// out here — `cookie_text()` is the C-string door for the common case (a token you compare, or
+// a name you pass on), and it costs one copy in the request's arena.
 #define cookie(name_) req_cookie(webc_req_current(), (name_))
+#define cookie_text(name_) text_of(req_cookie(webc_req_current(), (name_)))
 
 // Typed extractors: the model descriptor parses the body straight into the
 // struct, so the same declaration serves the server and the frontend form.
@@ -424,8 +429,12 @@ bool wc_body_is_form(void);
 //   }
 //
 // `webc_fail()` is the mechanism: it raises a panic carrying a status, and the
-// guards that catch panics build that status instead of a 500.
-void webc_fail(i32 status, const char *code, const char *msg);
+// guards that catch panics build that status instead of a 500. It does not return —
+// `noreturn` is part of the declaration because `return fail(404, …)` is the idiom every
+// other framework teaches, and the error it produced ("returning 'void' from a function
+// with incompatible result type 'Response'") never said why (dx spec 3.21). Write
+// `fail(...);` on its own line.
+[[noreturn]] void webc_fail(i32 status, const char *code, const char *msg);
 Response webc_error_from_panic(void); // 4xx if webc_fail() set one, else 500
 #define body_json(T_)                                                                              \
   ({                                                                                               \
@@ -689,6 +698,15 @@ bool wc_file_finalize(Request *req, Response *res);
 Response res_stream(i32 status, void (*fn)(Response *, void *), void *ctx);// Write one chunk of a streaming response (chunked transfer-encoding). Inside the
 // stream function only: outside a live connection there is nowhere to write.
 bool webc_stream_write(Response *r, str bytes);
+// How long one stream write may take before the stream is closed (default 2000 ms,
+// `WEBC_STREAM_WRITE_MS` to change it), and how many have timed out in this process. A stream
+// write that cannot land is a peer that is gone, not a peer that is slow: the 30 s park an
+// ordinary response uses is what let five abandoned tabs stall a real engine (dx spec 3.20).
+i64 wc_stream_write_ms(void);
+i64 wc_stream_stalls(void);
+// Set it before the first stream write (a test, a dev harness). `WEBC_STREAM_WRITE_MS` is read
+// once, because the number is asked for on every frame.
+void wc_stream_write_ms_set(i64 ms);
 Response res_upgrade(i32 status, void (*fn)(Response *, i32, void *), void *ctx);
 Response res_bytes(i32 status, const char *ctype, const void *p, size_t n);
 void res_header(Response *r, const char *name, const char *value);
@@ -1000,6 +1018,63 @@ bool http_date_parse(str s, u64 *out_ms);
 str http_etag_for(Arena *a, i64 size, u64 mtime_ms);
 i32 ws_handshake(Request *req, Response *res); // 0 on success
 bool ws_send_frame(i32 fd, u8 opcode, str payload);
+// ---------------------------------------------------------------- websocket receive
+//
+// `res_upgrade` hands a handler a socket and `ws_send_frame` writes one frame. Without a
+// reader, every app re-implements RFC 6455 §5 to get its side of the conversation: the
+// unmask, the fin bit, the control frames, the lengths. That is where the bugs are, so it
+// is written once here — and SSE (`res_sse`, `live`) is still the recommended path for
+// live updates; a websocket is the escape hatch for a conversation that goes both ways.
+//
+// One call reads one *message*: a fragmented one is reassembled here, so `out->payload` is
+// always the whole text or binary payload and `out->fin` is true. A control frame that
+// arrives between fragments is answered where it lands and the message carries on.
+// `timeout_ms` is the deadline for the whole message, not for each fragment — a peer that
+// drips one byte a second is the case that makes the difference.
+//
+// Ownership: the payload is allocated in the caller's arena (`wc_arena_get()`), so it lives
+// until that arena is reset — a request arena means "this request". A handler that keeps a
+// message past its request copies it. With no arena bound it is heap memory, and then the
+// caller owns it.
+//
+// Returns true for a data message (text 0x1, binary 0x2). Returns false for everything
+// else, with `out->opcode` saying which, so the shape of a read loop is
+//
+//     WsFrame f;
+//     for (;;) {
+//       if (ws_recv(fd, &f, 30000)) { handle(f.payload); continue; }
+//       if (f.opcode == 0x9 || f.opcode == 0xA) continue;  // a ping was answered: keep reading
+//       break;                                             // closed, timed out, or an error
+//     }
+//
+//   0x1 / 0x2  a data message, `true`
+//   0x9 / 0xA  a ping (a pong has been sent back) or a pong; `false`
+//   0x8        the peer closed; the reply close frame has been sent
+//   0x0        a timeout, EOF, or a protocol error — see below
+//
+// A false that is not a ping, a pong or a close ends the conversation, because a frame this
+// side stopped reading half-way cannot be resumed: the next byte on the wire is no longer a
+// frame header.
+//
+// A protocol error sends a close frame with the RFC's code (1002 protocol error, 1009
+// message too big) and returns false; the caller closes the fd, because this helper does
+// not own it. That fd is the one `res_upgrade` handed over — non-blocking, which is what
+// makes `timeout_ms` a deadline rather than a wish. Refused, always before anything is
+// allocated: an unmasked client frame (RFC 6455 §5.1 — a browser always masks, so an
+// unmasked frame is not a browser), a set RSV bit (no extension is ever negotiated), a
+// reserved opcode, a fragmented control frame or one longer than 125 bytes, and any frame
+// or reassembled message past WC_WS_MAX_FRAME.
+#ifndef WC_WS_MAX_FRAME
+#define WC_WS_MAX_FRAME (1024u * 1024u) // one frame, and one reassembled message
+#endif
+
+typedef struct WsFrame {
+  u8 opcode;
+  str payload;
+  bool fin;
+} WsFrame;
+
+bool ws_recv(i32 fd, WsFrame *out, i32 timeout_ms);
 i32 webc_global_middleware(WMiddleware *out, i32 max);
 
 #endif // WEBC_HTTP_H

@@ -186,12 +186,15 @@ webc serve [--port N] [--host H] [--no-build] [--quiet]
                             framework's own chain over public/ and .webc/app.wasm; a
                             project with a server half is built and exec'd, and gzips
                             through the framework's default chain
-webc test [--filter=suite] [--test=name] [--list] [--macros] [--json] [--watch]
+webc test [suite] [--filter=suite] [--test=name] [--list] [--macros] [--json] [--watch]
                             build and run every tests/*_test.c plus the JS bridge test;
-                            --filter picks suites (and runs them whole), --test narrows
-                            by test name, --list prints the suites, --macros type-checks
-                            every public DSL construct for both targets, --watch reruns
-                            whenever src/, tests/ or webc.json changes
+                            a positional suite name and --filter are the same request
+                            (`webc test notes` runs the suites whose file matches notes,
+                            whole) — --filter used to be the only spelling, so the
+                            documented `webc test notes` answered &quot;unknown test flag&quot;;
+                            --test narrows by test name, --list prints the suites, --macros
+                            type-checks every public DSL construct for both targets,
+                            --watch reruns whenever src/, tests/ or webc.json changes
 webc check [--json]        build + test + doctor + boot + schema + routes + lint, one line
                             each (boot and schema are skipped for a browser-only app — a
                             `client` set and no `server` set has no binary to run).

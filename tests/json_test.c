@@ -1,4 +1,4 @@
-// json: writer structure, parser kinds, depth limit, unknown keys.
+// json: writer structure, parser kinds, depth limit, unknown keys, tree round trip.
 #include <webc/test.h>
 
 TEST(writer_builds_structure) {
@@ -59,6 +59,64 @@ TEST(malformed_is_an_error_not_a_crash) {
   JParse bad = json_parse(a, str_lit("{\"a\":}"));
   ASSERT_FALSE(bad.ok);
   ASSERT_GT(bad.e.len, 0);
+  arena_destroy(a);
+}
+
+TEST(a_tree_encodes_back_to_the_text_it_came_from) {
+  Arena *a = arena_new(16384);
+  // One document that would catch each way an encoder loses information: order (both
+  // kinds), the escapes the parser decodes, an integer a double cannot hold, a float, an
+  // empty container on each side, and a key whose value is null rather than absent.
+  str text = str_lit("{\"z\":1,\"a\":{\"b\":[true,false,null,[],{}],\"c\":\"q\\\"q\\\\q\\nq\\tq\\u0001q\"},"
+                     "\"big\":9007199254740993,\"f\":1.5,\"e\":[],\"o\":{},\"nothing\":null,"
+                     "\"utf\":\"caf\xc3\xa9 \xe2\x80\xa8\"}");
+
+  JParse first = json_parse(a, text);
+  ASSERT_TRUE(first.ok);
+  str once = json_encode_val(a, first.v);
+
+  JParse second = json_parse(a, once);
+  ASSERT_TRUE(second.ok);
+  str twice = json_encode_val(a, second.v);
+  ASSERT_STR(twice, once); // stable: the encoder writes what the parser will read back
+
+  // order is the document's, not the writer's
+  ASSERT_STR_CONTAINS(once, "{\"z\":1,\"a\":{\"b\":[true,false,null,[],{}]");
+  // an integer beyond f64's 2^53 keeps its digits
+  ASSERT_STR_CONTAINS(once, "\"big\":9007199254740993,");
+  ASSERT_STR_CONTAINS(once, "\"f\":1.5,");
+  ASSERT_STR_CONTAINS(once, "\"nothing\":null");
+  // control bytes come back escaped, and UTF-8 passes through as bytes rather than \u
+  ASSERT_STR_CONTAINS(once, "\\u0001");
+  ASSERT_STR_CONTAINS(once, "caf\xc3\xa9");
+
+  // the re-parsed tree is the same tree
+  JVal *big = json_get(second.v, "big");
+  ASSERT_NOT_NULL(big);
+  i64 iv = 0;
+  ASSERT_TRUE(json_as_i64(big, &iv));
+  ASSERT_EQ(iv, 9007199254740993LL);
+  f64 fv = 0;
+  ASSERT_TRUE(json_as_f64(json_get(second.v, "f"), &fv));
+  ASSERT_FEQ(fv, 1.5);
+  ASSERT_EQ(json_get(second.v, "nothing")->kind, J_NULL); // present, and null
+  ASSERT_EQ(json_get(second.v, "o")->kind, J_OBJ);
+  ASSERT_EQ(json_get(second.v, "e")->kind, J_ARR);
+  ASSERT_EQ(json_get(second.v, "e")->n, 0);
+  JVal *inner = json_get(json_get(second.v, "a"), "b");
+  ASSERT_NOT_NULL(inner);
+  ASSERT_EQ(inner->n, 5);
+  ASSERT_EQ(json_at(inner, 2)->kind, J_NULL);
+  ASSERT_EQ(json_at(inner, 3)->kind, J_ARR);
+  ASSERT_EQ(json_at(inner, 4)->kind, J_OBJ);
+  ASSERT_STR_EQ(json_get(json_get(second.v, "a"), "c")->s, "q\"q\\q\nq\tq\001q");
+  arena_destroy(a);
+}
+
+TEST(a_null_tree_is_an_empty_str_not_the_word_null) {
+  Arena *a = arena_new(1024);
+  str s = json_encode_val(a, nullptr);
+  ASSERT_EQ(s.n, 0);
   arena_destroy(a);
 }
 

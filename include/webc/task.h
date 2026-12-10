@@ -292,6 +292,11 @@ i32   wfd_open_listen(const char *addr, u16 *port_out);   // "127.0.0.1:8080" / 
 i32   wfd_open_connect(const char *host, u16 port, i64 timeout_ms); // the client side: -1 on failure
 i64   wfd_read(i32 fd, void *buf, size_t n);              // -1 error, 0 EOF
 i64   wfd_write(i32 fd, const void *buf, size_t n);
+// The same write with a horizon of the caller's choosing. `wfd_write` parks for up to 30 s per
+// EAGAIN, which is right for a response whose reader will eventually read — and wrong for a
+// stream, where the peer is a tab that may already be closed (dx spec 3.20). A caller that
+// passes a deadline gets `-1` when the bytes could not land in time.
+i64   wfd_write_deadline(i32 fd, const void *buf, size_t n, i64 deadline_ms);
 bool  wfd_accept(i32 lfd, i32 *out);
 // Wake every task parked on `fd`. Call it before closing an fd another task may be
 // waiting on: the kernel drops the kqueue registration silently, so the waiter would

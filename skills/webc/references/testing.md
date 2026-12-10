@@ -313,6 +313,22 @@ the state is built by calling the app's own `webc_boot()` from `TEST_SETUP()`
 (`<webc/app.h>`). `examples/todo` and `examples/accounts` are the worked examples:
 8 and 7 tests, real database, real sessions, no socket.
 
+**One source that does not compile no longer stops the run.** The app's sources are compiled
+fail-soft into `.webc/tests/obj/`, and each object is cached on its source's *content hash*,
+so an unchanged tree compiles nothing — whatever a checkout, a `cp -R` or a detached worktree
+just did to every timestamp — while an edit invalidates exactly one object. (The object's name
+comes from its path, not its position: numbering them by index renamed every object behind an
+inserted file, which is why a cache that looked fresh recompiled anyway.) A suite that needed
+the broken file says so by name and does not run:
+
+```
+suite notes: blocked by src/wip.c (does not compile)
+```
+
+and the other suites still run and still report. The exit code is non-zero either way — the
+point is that a work-in-progress file stops being a reason to learn nothing about the other
+twenty tests.
+
 
 ```c
 TestClient c = test_client();                      // the current test's arena; nothing to free

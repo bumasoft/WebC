@@ -374,12 +374,35 @@ name, focus that moves into it after the batch, and a way out that does not need
 `overlay_esc(close_action)` is the Escape key. `drawer` is the same contract with another
 class, because where the box sits is a stylesheet's business.
 
+**The overlay owns its own DOM.** `dialog()` renders `<dialog class="dialog">` (and `drawer`
+another class) inside a `.scrim`, and those class names are the contract: a stylesheet written
+for `#modal .panel` will find nothing to style, and the result is a working dialog that looks
+like unstyled HTML. If your CSS already describes a modal, write that markup yourself and
+toggle a class — `dialog()` is for the app that has no modal styling yet, and the way to use
+it is to style `.dialog`/`.scrim` (or pass a class through `O`), not to expect your own names.
+
 The backdrop and the panel are **siblings**, not parent and child. A scrim that wraps the
 panel cannot tell a click outside from a click inside — the bridge gives every event in a
 hook's subtree to that hook — so a `<form>` inside a dialog submitted nothing and closed the
 dialog instead. The backdrop carries the close hook; the panel carries an `id` (the focus
 target) and no hook at all, which makes it a boundary. `examples/board`'s new-card dialog is
 the case that found it.
+
+**A `<select>` whose options come from a table.** The option list and the default are the two
+places a hand-written select goes wrong — the value is a number, the label is text, and the
+default has to *mark* the option rather than be spelled as a value:
+
+```c
+WC_STRLIST(TIMEFRAMES, "m5", "m15", "h1", "d1");        // the table, one line (§2)
+for (i32 i = 0; i < TIMEFRAMES.n; i++)
+  el("option") { attr("value", TIMEFRAMES.at[i]); attr_b("selected", str_eq(TIMEFRAMES.at[i], def));
+                 text(WC_STR(TIMEFRAMES.at[i])); }
+```
+
+`attr_b("selected", …)` is the present-when-true attribute: a select reads *presence*, and
+`attr("selected", false)` writes `selected="false"` — present, and therefore selected. The same
+shape is what an enum default needs: compare the option to the default with `str_eq` and let
+`attr_b` do the writing.
 
 **`form`** — the form drawn from the model that validates it. `form_fields(&f)` walks the
 model, so the input's kind, its bounds, its label and its error all come from one
@@ -456,9 +479,17 @@ live_broadcast("board", key, doc);             // in the handler, after the writ
 GET("/sse/board/:id") { return live_join("board", path("id"), doc, "doc"); }
 
 // client: the same room, through the store that already exists
-action(ready) { live_connect("/sse/board/7", "doc", on_doc); }
+client_main { live_connect("/sse/board/7", "doc", on_doc); }   // declares the link
+action(ready) { live_open(); }                                 // subscribes, after the page's data
 live_presence(&here);                          // the head count lands in a signal
 ```
+
+`live_connect` declares a link and `live_open` subscribes it: two calls, and only the first ends
+in a comment. Declaring without opening is a room that never starts — no request, no console
+error, nothing to see — which is why `webc check` notes the omission and the glue warns once,
+after the first user event (when the ready slots have already fired). The canonical order is
+`live_connect()` in `client_main`, because it is a declaration, and `live_open()` from
+`on_ready`, so the stream starts after the page's own data rather than racing it.
 
 `live_join` streams: the seed first (so a tab that opens late is never blank), then a
 presence frame per head-count change, then one document frame per change, and a comment

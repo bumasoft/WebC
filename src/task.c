@@ -2539,6 +2539,27 @@ i64 wfd_write(i32 fd, const void *buf, size_t n) {
   return (i64)off;
 }
 
+i64 wfd_write_deadline(i32 fd, const void *buf, size_t n, i64 deadline_ms) {
+  size_t off = 0;
+  while (off < n) {
+    ssize_t r = write(fd, (const char *)buf + off, n - off);
+    if (r > 0) {
+      off += (size_t)r;
+      continue;
+    }
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      // One park, then the horizon decides: a peer that did not drain a single byte of the
+      // frame in the time we allowed is gone, not slow.
+      if (!park_on_fd(fd, true, deadline_ms)) return -1;
+      if (now_ms() >= deadline_ms) return -1;
+      continue;
+    }
+    if (r < 0 && errno == EINTR) continue;
+    return -1;
+  }
+  return (i64)off;
+}
+
 bool wfd_accept(i32 lfd, i32 *out) {
   for (;;) {
     i32 fd = accept(lfd, nullptr, nullptr);

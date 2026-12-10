@@ -1375,6 +1375,24 @@ reviewer asks, each one a grep with a rule narrow enough not to lie.
 Comments are skipped: prose that mentions an idiom is documentation, not a use of it. Notes
 do not fail the check; only an error does.
 
+**A hook name that is computed at run time is declared, not guessed.** The walk reads
+`named("…")` lexically, so `if (id) named(id ? "f_sy" : "f_tf")` used to make every bind to
+either name report *"bind to a name no view declares — the control cannot fire"*: an error
+about the app for something the checker could not see. Now a non-literal `named(...)` is a
+note that names its own file and line instead, and the way to make the wiring checkable again
+is to say what the names are:
+
+```c
+// webc:hook f_sy
+// webc:hook f_tf
+if (id) named(id ? "f_sy" : "f_tf");
+```
+
+A `// webc:hook <name>` line is a declaration like any other `named("…")`: the binds resolve,
+the "cannot read" note is silent, and the pair of names is checkable. This is the same trade
+`bind_soft()` makes for a control that is only sometimes rendered — the check keeps its teeth
+for a name nothing declares, and the names a person declared are the ones it cannot read.
+
 `seed_from_json(Model, "content/stories.json")` is the single-table form and returns the
 rows inserted; a second call on a non-empty table inserts nothing, so a seed in `webc_boot`
 does not double the site. Rows are parsed and validated by the model, so a fixture that
@@ -1396,6 +1414,32 @@ prints what is missing *and the statement that fixes it*:
 `webc check` runs it; a model marked `WEBC_MODEL_INTERNAL` (the framework's own `RowId`)
 owns no table and is skipped — and `WEBC_ROW` is that same macro with a name that says why
 (§4).
+
+**The check's schema stage has two halves, and only the second one can see a missing
+migration.** The report above creates every model's table in a scratch database and
+round-trips a row — which proves the model is coherent, not that the app has the table. The
+second half compares the models with the tables the app will **actually** have: its own
+database, opened read-only, or — when there is no database yet, which is what a fresh checkout
+looks like — `migrations/*.sql` replayed into a scratch one. A model with no migration, or a
+field with no column, fails the gate:
+
+```
+  schema drift: off — models compared with migrations/ (no database yet)
+  schema         book_rows: no such table — run `webc migrate diff --write`
+  schema         trades: missing column `stop_source` — run `webc migrate diff --write`
+  schema         trades: column `legacy_note` is in the database and not in the model (a note)
+  schema         2 table problems — `webc migrate diff --write` writes the migration
+```
+
+A column the database has and the model does not is a note, not a failure (it may be
+deliberate, and dropping it is a data decision). **The check never applies a migration** —
+`webc migrate` is the command that does. If the database is deliberately ahead of the models,
+`"allow_schema_drift": true` in `webc.json` keeps the lines and passes the gate; the first
+line of the stage always says which comparison was made (`off` or `allowed`), so "the schema
+is fine" is never a guess, and `webc check --json` carries it as `"schema_drift"` on the
+schema step. A non-sqlite `DATABASE_URL` says it cannot see the drift; a database that exists
+but cannot be opened read-only **fails**, because a gate that cannot see must not report
+agreement.
 
 
 The report above ends with the fix, and the tool can write it. `webc migrate diff` runs the
@@ -1591,6 +1635,15 @@ VecStory *fresh = db_all_ordered(db, Story, "published desc");  // a miss again:
 
 `/* cache */ select …` overrides the volatile rule for a statement you measured, and a number in
 the hint is that statement's TTL: `/* cache 250 */`.
+
+**A cache of your own is only a cache if `load()` rebuilds what `derive()` built.** The query
+cache above stores result sets, so it cannot get this wrong; the cache every app writes by hand
+can, and does. A symbol cache that stores the rows but not the face→symbol index it derives
+comes back *looking* loaded and answers "no symbol details" for every restored entry until a
+live refresh happens to run — a cache that is worse than no cache, because the app believes it.
+The rule is one line: **whatever `derive()`/`index()`/`build()` produces from the data is part
+of what you cached, or it is rebuilt in `load()`** — persist it beside the rows, or rebuild it
+there, but never assume the first request will notice.
 
 Invalidation is a **generation counter per table**, not a tag set and not `SCAN`: a write does
 `INCR webc:{<app>}:g:<table>` (one hop, O(1), atomic across processes), and a cached read's key

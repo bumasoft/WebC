@@ -33,10 +33,17 @@
 // Client half — the same room, through the store that already exists:
 //
 //   static void on_doc(str json) { board_apply_json(&board, json); }   // app's decoder
-//   action(ready) { live_connect("/sse/board/7", "doc", on_doc); }
 //   state(i32, here, 0);
-//   ...
-//   live_presence(here);        // the head count lands here; the pill re-renders
+//   client_main { live_connect("/sse/board/7", "doc", on_doc); live_presence(&here); mount(..) }
+//   action(ready) { live_open(); }   // subscribe once the page's own data has landed
+//
+// **Two calls, one order.** `live_connect` *declares* the link (url, event, decoder) and
+// `live_open` *subscribes* it — declaring without opening is a link that never starts, with no
+// console error and no request, so `webc check` notes the omission and the glue warns once after
+// the first user event. The canonical pair is `live_connect()` in `client_main` and
+// `live_open()` from `on_ready` (the room starts after the page's first data instead of racing
+// it); opening immediately after the connect in `client_main` is the same subscription a tick
+// earlier and is what the board example does.
 //
 // `live_connect` is a *wrapper* around `res_live()`: same bridge verb, same two generations,
 // same reconnect — plus the presence frame, which it reads off the stream before the app's

@@ -68,7 +68,15 @@ struct WDom {
   bool text_dirty;       // text differs from the previous value
   bool attrs_dirty;      // at least one attribute differs
   WAttrPair *prev_attrs; // attributes from the previous run, for diffing
-  i32 nprevattrs;            // how many the previous run had
+  i32 nprevattrs;        // how many the previous run had
+  // What kind of element this was the last time it was reused: its first class token and
+  // a hash of its children's shapes. Reuse matches on (parent, tag) only, so a
+  // placeholder `<div class="empty">` is handed back for the `<div class="card">` that
+  // replaced it and the card is patched into the placeholder's node, children order and
+  // all. Nothing else notices; these two numbers are what lets the render say so
+  // (dx spec 3.14).
+  u64 prev_cls;
+  u64 prev_kids;
   void *items;    // WItemTable* for keyed lists
   void *inst;     // the per-instance state (webc/react.h) in scope when built:
                   // the bridge pushes it back around an event, so `get()` works in
@@ -141,6 +149,9 @@ void wc_attr_c(const char *name, const char *value);
 void wc_attr_i64(const char *name, i64 value);
 void wc_attr_bool(const char *name, bool value);
 void wc_bool_attr(const char *name, bool on); // present-only attribute
+void wc_attr_b(const char *name, bool on);    // present when on, absent when off
+void wc_prop_bool(const char *name, bool on); // a form-state property: checked, …
+void wc_prop_str(const char *name, str value);
 void wc_on(const char *event, WEventFn fn, void *ctx);
 void wc_class(str value);
 void wc_style(const char *decls);
@@ -236,6 +247,32 @@ bool wdom_apply_binding(WDom *n, str value);
 #define WC_TEXT_5(f_, a_, b_, c_, d_) wc_text_fmt(f_, a_, b_, c_, d_)
 #define WC_TEXT_6(f_, a_, b_, c_, d_, e_) wc_text_fmt(f_, a_, b_, c_, d_, e_)
 #define WC_TEXT_7(f_, a_, b_, c_, d_, e_, g_) wc_text_fmt(f_, a_, b_, c_, d_, e_, g_)
+#define WC_TEXT_8(f_, a_, b_, c_, d_, e_, g_, h_) wc_text_fmt(f_, a_, b_, c_, d_, e_, g_, h_)
+#define WC_TEXT_9(f_, a_, b_, c_, d_, e_, g_, h_, i_) wc_text_fmt(f_, a_, b_, c_, d_, e_, g_, h_, i_)
+#define WC_TEXT_10(f_, a_, b_, c_, d_, e_, g_, h_, i_, j_)                                          \
+  wc_text_fmt(f_, a_, b_, c_, d_, e_, g_, h_, i_, j_)
+#define WC_TEXT_11(f_, a_, b_, c_, d_, e_, g_, h_, i_, j_, k_)                                     \
+  wc_text_fmt(f_, a_, b_, c_, d_, e_, g_, h_, i_, j_, k_)
+#define WC_TEXT_12(f_, a_, b_, c_, d_, e_, g_, h_, i_, j_, k_, l_)                                 \
+  wc_text_fmt(f_, a_, b_, c_, d_, e_, g_, h_, i_, j_, k_, l_)
+// Past twelve the macro is what used to fail: `WC_TEXT_8 undeclared`, which names a symbol
+// nobody wrote and says nothing about the fix. A line with thirteen format arguments is a
+// card's worth of copy and it compiles now; a line with fourteen gets a sentence (dx spec
+// 3.13). fmt_s is the escape hatch, matching how every other over-long format is written.
+#define WC_TEXT_TOO_MANY_ARGS(f_, ...)                                                             \
+  wc_text_str(fmt_s(f_, ##__VA_ARGS__) /* too many arguments for text(): use fmt_s */)
+#define WC_TEXT_13(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_14(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_15(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_16(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_17(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_18(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_19(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_20(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_21(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_22(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_23(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
+#define WC_TEXT_24(f_, ...) WC_TEXT_TOO_MANY_ARGS(f_, __VA_ARGS__)
 // Authored markup — an icon, a fragment of HTML, a file under partials/ — is `markup()`:
 // one call, a name that says what the bytes are. (A file the server owns is
 // `partial("site/head")` — http.h — and a fragment both halves render is `#embed`.)
@@ -280,6 +317,10 @@ void wc_prose_inline(str text);
 //   id_("reader")       href(url)                src("/art/bands.svg")
 #define attr(n_, v_) wc_attr((n_), WC_AS_STR(v_))
 #define attr_i(n_, v_) wc_attr_i64((n_), (v_))
+// `attr_i("selected", 0)` emits `selected="0"`, and a present-valued boolean attribute
+// is *present* however false the string looks. attr_b is the conditional spelling:
+// present when true, absent when false, nothing in between (dx spec 3.12).
+#define attr_b(n_, on_) wc_attr_b((n_), (on_))
 #define on(ev_, fn_, ctx_) wc_on((ev_), (fn_), (ctx_))
 #define class_(v_) wc_class(WC_AS_STR(v_))
 // A style is a declaration list, not a format: `%` in `width:50%` is a value.
@@ -375,8 +416,14 @@ void sb_num(Buf *b, double v, int decimals);
 #define placeholder(v_) wc_attr("placeholder", WC_AS_STR(v_))
 #define type_(v_) wc_attr("type", WC_AS_STR(v_))
 #define required() wc_bool_attr("required", true)
-#define checked(on_) wc_bool_attr("checked", (on_))
+// A checkbox is a *property*, not an attribute: `checked` has a dirty flag, so an
+// attribute op cannot move it once the browser has seen a script write — which is why the
+// attribute spelling arrived unchecked and then would not toggle at all (dx spec 3.11).
+// The value is carried as a `prop` op in both directions, so `checked(false)` clears it.
+#define checked(on_) wc_prop_bool("checked", (on_))
+#define indeterminate(on_) wc_prop_bool("indeterminate", (on_))
 #define disabled(on_) wc_bool_attr("disabled", (on_))
+#define selected(on_) wc_bool_attr("selected", (on_))
 // ---------------------------------------------------------------- client hooks
 //
 // The view never names an event; the client half never names a selector. An element

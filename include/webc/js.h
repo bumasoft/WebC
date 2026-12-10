@@ -37,6 +37,9 @@ void wc_runtime_clear(void);
 #ifndef WC_JS_PENDING_MAX
 #define WC_JS_PENDING_MAX 8 // promises in flight, per module
 #endif
+#ifndef WC_JS_AFTER_MAX
+#define WC_JS_AFTER_MAX 16 // after_patch() calls waiting for one batch
+#endif
 
 bool js_available(void);
 
@@ -78,6 +81,10 @@ typedef struct WJs {
 } WJs;
 
 bool  js_ok(WJs r);
+// `js_str` returns a NUL-terminated copy in the current arena, so a result compared
+// with `==`, handed to `%s`, or passed to a C library reads the value and nothing else.
+// `js_value(r)->s` is the slice form (no copy, no terminator) when the byte count is all
+// you need.
 str   js_str(WJs r, const char *dflt);
 bool  js_bool(WJs r, bool dflt);
 i64   js_i64(WJs r, i64 dflt);
@@ -140,6 +147,26 @@ WJs wc_js_call_n(const char *path, i32 n, const JsArg *args);
   wc_js_call_n(p_, 3, (const JsArg[]){WC_JS_ARG(a_), WC_JS_ARG(b_), WC_JS_ARG(c_)})
 #define WC_JS_PICK_(n_) WC_CAT(WC_JS, n_)
 #define js(...) WC_JS_PICK_(WC_NARG(__VA_ARGS__))(__VA_ARGS__)
+
+// The same call, after the page has the DOM this action produced. `js(...)` runs *now*,
+// before the batch the action earned is applied — so a DOM write from `js()` is overwritten
+// by the very render it was meant to fix, and the only way out was a `setTimeout(fn, 0)` in
+// a hand-written page script (dx spec 3.17). Two names make the ordering a decision instead
+// of a detail:
+//
+//   js("focus", "#q");            // now: before this action's patch
+//   after_patch("select", "#q");  // after: the node exists and holds this run's text
+//
+// Queue order is call order, and the queue drains once per batch. Returns false when there
+// is no JavaScript (a server build) or the queue is full.
+bool wc_after_patch_n(const char *path, i32 n, const JsArg *args);
+#define WC_AFTER1(p_) wc_after_patch_n(p_, 0, nullptr)
+#define WC_AFTER2(p_, a_) wc_after_patch_n(p_, 1, (const JsArg[]){WC_JS_ARG(a_)})
+#define WC_AFTER3(p_, a_, b_) wc_after_patch_n(p_, 2, (const JsArg[]){WC_JS_ARG(a_), WC_JS_ARG(b_)})
+#define WC_AFTER4(p_, a_, b_, c_)                                                                  \
+  wc_after_patch_n(p_, 3, (const JsArg[]){WC_JS_ARG(a_), WC_JS_ARG(b_), WC_JS_ARG(c_)})
+#define WC_AFTER_PICK_(n_) WC_CAT(WC_AFTER, n_)
+#define after_patch(...) WC_AFTER_PICK_(WC_NARG(__VA_ARGS__))(__VA_ARGS__)
 
 // The low-level form, kept because it is the ABI and because a path built at run time
 // has no other door. `args` is a JSON array; the result is JSON text.

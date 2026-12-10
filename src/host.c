@@ -383,6 +383,42 @@ str self_path(void) {
   return js_str(js("location.pathname"), "/");
 }
 
+str self_search(void) { return js_str(js("location.search"), ""); }
+str self_hash(void) { return js_str(js("location.hash"), ""); }
+
+void set_search(str search) {
+  // One history entry, kept: the path is the page's, the query is the state's. The first
+  // argument is the state object, which nothing here reads.
+  js("history.replaceState", js_obj("{}"), "", search);
+}
+
+// A whole-name match: `?token=` must not match `?csrf_token=`, which a `strstr` on the raw
+// query does — that is the bug the hand-rolled version in every app has. The parser takes the
+// query string as an argument so the same code answers a `Request`'s query on the server and
+// `location.search` in the browser, and so a test can call it without a browser at all.
+str query_param_in(str q, const char *name, str dflt) {
+  if (!q.p || !name || !*name) return dflt;
+  str want = str_lit(name);
+  size_t i = 0;
+  if (i < q.n && q.p[i] == '?') i++;
+  while (i < q.n) {
+    size_t start = i;
+    while (i < q.n && q.p[i] != '=' && q.p[i] != '&' && q.p[i] != ';') i++;
+    bool hit = (i - start) == want.n && memcmp(q.p + start, want.p, want.n) == 0;
+    size_t value_start = i;
+    while (i < q.n && q.p[i] != '&' && q.p[i] != ';') i++;
+    if (hit) {
+      if (value_start >= q.n || q.p[value_start] != '=') return str_lit("");
+      str raw = {q.p + value_start + 1, i - value_start - 1};
+      return url_decode(wc_arena_get(), raw, true);
+    }
+    if (i < q.n) i++; // past the '&' or ';'
+  }
+  return dflt;
+}
+
+str query_param(const char *name, str dflt) { return query_param_in(self_search(), name, dflt); }
+
 // ---------------------------------------------------------------- the page env
 //
 // The bridge calls webc_env() before webc_start: the edition and the address the server

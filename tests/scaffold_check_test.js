@@ -109,7 +109,122 @@ function hasWasi() {
         if (filtered.ok) fail('fullstack: webc test --filter=<nothing> exited 0');
         else if (!filtered.out.includes('no suite file matched --filter=zzz_no_such_suite'))
           fail('fullstack: the unmatched filter did not say so: ' + filtered.out.slice(0, 300));
+
+        // 3.27: `webc test <name>` is the same request as `webc test --filter=<name>`. The
+        // docs and the skill taught the positional form and the parser refused it, so the
+        // two spellings of one request answered differently — the second said "unknown
+        // test flag".
+        const byFlag = run(['test', '--filter=app'], dir);
+        const byName = run(['test', 'app'], dir);
+        if (!byFlag.ok)
+          fail('fullstack: webc test --filter=app exited non-zero: ' + byFlag.out.slice(0, 300));
+        if (!byName.ok)
+          fail('fullstack: webc test app exited non-zero — the positional form is not --filter=\n' +
+            byName.out.slice(0, 300));
+        else if (!/1 suite, 0 failing/.test(byName.out))
+          fail('fullstack: webc test app did not run the one suite it names: ' + byName.out.slice(0, 300));
+        // …and a positional name that matches nothing gets the same W12 answer.
+        const none = run(['test', 'zzz_no_such_suite'], dir);
+        if (none.ok) fail('fullstack: webc test <nothing> exited 0');
+        else if (!none.out.includes('no suite file matched --filter=zzz_no_such_suite'))
+          fail('fullstack: an unmatched positional name did not say so: ' + none.out.slice(0, 300));
       }
+
+      // 3.26: the app's sources are compiled once, for every suite, and a source that does
+      // not compile used to abort the run before any suite was built — one work-in-progress
+      // file took every suite with it and nothing reported. Now the objects are cached on
+      // the source's content and a broken file blocks only the suites that needed it.
+      if (template === 'server') {
+        const objdir = path.join(dir, '.webc', 'tests', 'obj');
+        const objs = () => {
+          if (!fs.existsSync(objdir)) return '';
+          return fs.readdirSync(objdir).filter((f) => f.endsWith('.o'))
+            .map((f) => f + ':' + fs.statSync(path.join(objdir, f)).mtimeMs).sort().join(',');
+        };
+        // the app's own source, warmed by `webc check` above, is not recompiled: the cache
+        // key is the content hash, and the test object's name came from its *index* in the
+        // source set, so a run re-paid the whole app and a file inserted before another
+        // renamed every object behind it.
+        const warm = objs();
+        const again = run(['test', '--filter=app'], dir);
+        if (!again.ok) fail('server: webc test --filter=app exited non-zero\n' + again.out.slice(0, 300));
+        else if (!warm) fail('server: webc test cached no objects in .webc/tests/obj');
+        else if (objs() !== warm) fail('server: an unchanged tree recompiled its test objects');
+
+        // …and an edit does invalidate them: a cache that never recompiles is worse than
+        // no cache, because the failure reads as "my change did nothing".
+        fs.appendFileSync(path.join(dir, 'src', 'main.c'), '\n// touched\n');
+        const edited = run(['test', '--filter=app'], dir);
+        if (!edited.ok) fail('server: webc test after an edit exited non-zero\n' + edited.out.slice(0, 300));
+        else if (objs() === warm) fail('server: an edited source did not invalidate its test object');
+
+        // One broken source and two suites: the one that needs the file is blocked by
+        // name, the other still runs and reports, and the exit code is still non-zero.
+        fs.writeFileSync(path.join(dir, 'src', 'wip.c'),
+          '#include <webc/server.h>\nint wip_thing(void) { return 1\n');
+        fs.writeFileSync(path.join(dir, 'tests', 'needs_wip_test.c'),
+          '#include <webc/test.h>\n' +
+          'int wip_thing(void);\n' +
+          'TEST(needs_the_unfinished_file) { ASSERT_TRUE(wip_thing() == 1); }\n' +
+          'TEST_MAIN()\n');
+        const cfgp = path.join(dir, 'webc.json');
+        const cfg = JSON.parse(fs.readFileSync(cfgp, 'utf8'));
+        cfg.server = (cfg.server || ['src/main.c']).concat(['src/wip.c']);
+        fs.writeFileSync(cfgp, JSON.stringify(cfg, null, 2) + '\n');
+        const soft = run(['test'], dir);
+        if (soft.ok) fail('server: webc test exited 0 with a source that does not compile');
+        else if (!soft.out.includes('blocked by src/wip.c (does not compile)'))
+          fail('server: the blocked suite did not name the file that blocked it: ' +
+            soft.out.slice(0, 600));
+        else if (!soft.out.includes('== app_test.c') || !/--- PASS:/.test(soft.out))
+          fail('server: the suite that did not need the broken file never ran: ' + soft.out.slice(0, 600));
+      }
+    }
+
+    // 3.24: the schema gate's second half. A model with no migration used to pass `webc
+    // check` — the round-trip probe creates every model's table in a scratch database, so
+    // it always answers — and the first write died with `sqlite: no such table`. The check
+    // now compares the models with the tables the app will actually have: its own database
+    // read-only, or the migrations replayed into a scratch one on a fresh clone.
+    const drift = path.join(root, 'drift');
+    const made = run(['new', drift, '--template=server'], root);
+    if (!made.ok) fail('drift: webc new failed\n' + made.out.slice(0, 400));
+    else {
+      fs.appendFileSync(path.join(drift, 'src', 'main.c'),
+        '\n// a model nothing creates a table for: the shape that passed the gate and died\n' +
+        '// on the first write with `sqlite: no such table: book_rows`.\n' +
+        'WEBC_MODEL(BookRow, (id, i64, .pk = true), (title, Text))\n' +
+        '// …and one whose table exists with a column missing, named the way an app names it.\n' +
+        'WEBC_MODEL(Trade, (id, i64, .pk = true), (stopSource, Text))\n' +
+        'WEBC_MODEL_TABLE(Trade, "aw_trades")\n');
+      fs.appendFileSync(path.join(drift, 'migrations', '0001_init.sql'),
+        'create table if not exists aw_trades (id integer primary key autoincrement);\n' +
+        'alter table aw_trades add column legacy_note text;\n');
+      const bad = run(['check'], drift);
+      if (bad.ok) fail('drift: webc check passed with a model no migration creates');
+      else {
+        for (const want of [
+          'book_rows: no such table — run `webc migrate diff --write`',
+          'aw_trades: missing column `stopSource` — run `webc migrate diff --write`',
+          'schema drift: off',
+        ])
+          if (!bad.out.includes(want)) fail('drift: the check never said "' + want + '"\n' + bad.out.slice(0, 900));
+        // a column the database has and the model does not is a note, not a third problem
+        if (!bad.out.includes('`legacy_note` is in the database and not in the model'))
+          fail('drift: the leftover column was not reported as a note: ' + bad.out.slice(0, 900));
+        if (!bad.out.includes('2 table problems'))
+          fail('drift: the leftover column was counted as a failure: ' + bad.out.slice(0, 900));
+      }
+      // the escape hatch: off by default, and it says which mode it ran in
+      const dcfg = path.join(drift, 'webc.json');
+      const djson = JSON.parse(fs.readFileSync(dcfg, 'utf8'));
+      djson.allow_schema_drift = true;
+      fs.writeFileSync(dcfg, JSON.stringify(djson, null, 2) + '\n');
+      const allowed = run(['check', '--verbose'], drift);
+      if (!allowed.ok)
+        fail('drift: "allow_schema_drift": true did not let the check pass\n' + allowed.out.slice(0, 900));
+      else if (!allowed.out.includes('schema drift: allowed'))
+        fail('drift: the check did not say which mode it ran in: ' + allowed.out.slice(0, 600));
     }
     console.log(wasi ? '  ok   web, server and fullstack scaffold clean'
                      : '  ok   server and fullstack scaffold clean (web skipped: no wasi-sdk)');

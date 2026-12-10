@@ -120,7 +120,13 @@ str js_str(WJs r, const char *dflt) {
     // of this function that unescaped by hand dropped its backslash and returned
     // "u2014" — an em dash rendered as five letters, only in values that had one.
     JVal *v = parse(r);
-    return v && v->kind == J_STR ? v->s : str_lit(dflt ? dflt : "");
+    if (!v || v->kind != J_STR) return str_lit(dflt ? dflt : "");
+    // NUL-terminated in the caller's arena, not a slice of the decode buffer. The byte
+    // after a JSON string is the closing quote, so `js_str(r,"")` compared against
+    // "RETIRE" never matched and `printf("%s")` printed `RETIRE"` — a prompt whose
+    // answer arrived one character long and read as a different word (dx spec 3.1).
+    char *copy = str_cdup(wc_arena_get(), v->s);
+    return (str){copy, v->s.n};
   }
   if (r.kind == JS_NUM || r.kind == JS_BOOL) return r.json; // "42", "true"
   return str_lit(dflt ? dflt : "");
@@ -200,6 +206,56 @@ str js_call(const char *path, str args) {
 }
 
 str js_error(void) { return g_js_error; }
+
+// ---------------------------------------------------------------- after the patch
+//
+// The queue is static and small: these are declarations made by an action ("select the
+// field I just rendered"), not a message bus. The strings are copied to the heap because the
+// action that queued them returns — and its arena dies with it — before the batch is applied.
+static struct {
+  char *path;
+  char *args;
+} g_after[WC_JS_AFTER_MAX];
+static i32 g_after_n;
+
+bool wc_after_patch_n(const char *path, i32 n, const JsArg *args) {
+  if (!path || !*path) return false;
+  if (g_after_n >= WC_JS_AFTER_MAX) {
+    static bool once;
+    wc_limit_once(&once, "too many after_patch() calls in one batch: this one is dropped",
+                  "WC_JS_AFTER_MAX", "call");
+    return false;
+  }
+  Arena *app = wc_app_arena();
+  // Heap, not `persist`: the queue lives until the next batch drains it, and `persist`
+  // would grow the app arena by one entry per action for the life of the process.
+  char *p = wm_strdup(path);
+  char *a;
+  if (n > 0 && args) {
+    str json = wc_js_args_json(app, n, args);
+    a = wm_strndup(json.p ? json.p : "", json.n);
+  } else {
+    a = wm_strdup("");
+  }
+  g_after[g_after_n].path = p;
+  g_after[g_after_n].args = a;
+  g_after_n++;
+  return true;
+}
+
+// Called by the bridge once the batch is in the document — the js.h comment is the
+// contract, this is the drain. Each call is the same `js()` the action could have made
+// itself, one render later.
+__attribute__((export_name("webc_after_patch"))) void webc_after_patch(void) {
+  i32 n = g_after_n;
+  g_after_n = 0; // clear before running: a call may queue another one
+  for (i32 i = 0; i < n; i++) {
+    js_call(g_after[i].path, str_lit(g_after[i].args ? g_after[i].args : ""));
+    wm_free(g_after[i].path);
+    wm_free(g_after[i].args);
+    g_after[i].path = g_after[i].args = nullptr;
+  }
+}
 
 // ---------------------------------------------------------------- promises
 //
@@ -286,6 +342,13 @@ bool wc_js_then_n(const char *path, i32 n, const JsArg *args, JsThen fn) {
   (void)args;
   (void)fn;
   return false; // there is no promise on a server; the caller's fallback is the page
+}
+
+bool wc_after_patch_n(const char *path, i32 n, const JsArg *args) {
+  (void)path;
+  (void)n;
+  (void)args;
+  return false; // no browser, no DOM, nothing to defer
 }
 
 #endif

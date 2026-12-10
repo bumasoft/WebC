@@ -7,7 +7,7 @@ generated and never edited.
 ## What is in this file
 - line 8: guide `website/src/content/guides/http.md`
 - line 266: `docs/reference.md` — 7. HTTP
-- line 626: `docs/reference.md` — 8. Middleware
+- line 697: `docs/reference.md` — 8. Middleware
 
 ---
 
@@ -289,6 +289,13 @@ app names; `path_i64(name)`, `query_i64(name, d)`, `req_query_bool(name, d)` are
 they stand for. Then `query(name)` (the raw `str`, for a value that may be binary),
 `header(name)`, `cookie(name)`, `req->body`, `req->peer`, `req->request_id`, `req->arena`.
 
+The `str` ones are a slice of the request, not a string: the bytes are **not** NUL-terminated,
+so `str_eq` is the comparison and `printf("%.*s", (int)v.n, v.p)` is the print. Two of them
+read as if they were text and are not — `cookie()` and `header()` — so each has a `_text`
+door that copies into the request's arena and hands back a `Text`:
+`cookie_text(name)` and `query_text(name)`. A `Text t = cookie("token")` does not compile,
+which is the good outcome; `strcmp(cookie("token"), want)` does, and is a bug.
+
 `req`, `path*`, `query` and `body` are the *handler's* names: `req` is not a macro — it is the
 parameter name of the function the route macro generates. A helper a handler calls must use
 `webc_req_current()`; `path()`, `query()` and `body_try()` bind the current request per task,
@@ -305,6 +312,7 @@ Responses — one spelling each, and `text`/`html` take a C string or a `Text` a
 | `text(status, s)` / `html(status, s)` | `text/plain` / `text/html` |
 | `page(View, ctx)`, `page_with(status, View, ctx)` | a view inside the shell |
 | `res_error(status, code, msg)` | an error body in the shape the client expects |
+| `fail(status, code, msg)` | the same, as a statement: unreachable by design, so it *is* the end of the handler |
 | `redirect(url)` | 303 with a `Location` |
 | `res_file`, `res_download`, `res_bytes`, `res_stream`, `res_sse`, `res_upgrade` | the rest |
 | `res_cookie`, `res_header(_str)` | a header on the response |
@@ -319,6 +327,12 @@ return (wc_body_is_form() ? redirect(\"/\") : json(200, Card, k));   // == wc_bo
 Bodies: `TRY_BODY(Model, var)` parses JSON, `TRY_FORM(Model, var)` parses
 `application/x-www-form-urlencoded`; both validate with the same code the browser
 would run, and return 422 with `{error, message, status}` on a failure.
+
+`fail(status, code, msg)` is `[[noreturn]]`, so `return fail(404, "not_found", "…")` reads
+as the early exit every other framework teaches and still compiles clean: a function that
+returns a `Response` needs a `Response` on every path, and a `noreturn` call *is* one.
+Written the other way (`fail(...); return res_error(...)`) the same handler compiles on one
+compiler and warns on the next, and the two spellings drift.
 
 Typed extractors take the model's name and fail the *request* on bad input (400
 `invalid_body` for malformed JSON, 422 `invalid_form` for a form that parses but does
@@ -516,6 +530,15 @@ res_cookie(res, "theme", "dark", "Max-Age=31536000");
 res_cookie(res, "session", token, "HttpOnly; SameSite=Lax");   // exactly once each
 ```
 
+Reading one back is `cookie(name)` — a `str`, like the rest of the request's bytes — or
+`cookie_text(name)` when what you want is a C string:
+
+```c
+str token = cookie("aw_token");             // the slice, no copy
+Text label = cookie_text("aw_token");       // the same value, terminated, one copy
+Text missing = cookie_text("nope");         // "" — absent is empty, never null
+```
+
 ---
 
 
@@ -568,6 +591,43 @@ static void stream_run(Response *r, void *vp) {
 }
 ```
 
+**A websocket that has to be read.** `res_upgrade` hands a handler the socket and
+`ws_send_frame` writes one frame, but the receiving half — the unmask, the fin bit, the
+control frames, the extended lengths, the reassembly — is RFC 6455 §5 and it was in every app
+in a slightly different shape. `ws_recv` reads one *message*:
+
+```c
+GET("/ws") {
+  return res_upgrade([](i32 fd) {
+    WsFrame f;
+    for (;;) {
+      if (ws_recv(fd, &f, 30000)) { handle(f.payload); continue; }   // text or binary
+      if (f.opcode == 0x9 || f.opcode == 0xA) continue;              // ping answered, pong seen
+      break;                                                        // closed, timed out, refused
+    }
+  });
+}
+```
+
+`ws_recv(fd, &out, timeout_ms)` returns `true` for a data message (`f.payload` is the whole
+message, `f.opcode` 0x1 text or 0x2 binary, `f.fin` true — a fragmented message is
+reassembled), and `false` for everything else with `out->opcode` saying which: `0x9`/`0xA` a
+ping (a pong has already been written) or a pong, `0x8` the peer's close (the reply has been
+written), `0x0` a timeout, an EOF or a refusal. A ping between fragments is answered and the
+message carries on. `timeout_ms` is the deadline for the *message*, not for each fragment.
+
+Every refusal is made before a byte is allocated: an unmasked client frame (a browser always
+masks — an unmasked frame is not a browser), a set RSV bit, a reserved opcode, a
+continuation with nothing to continue, a fragmented control frame, a control frame over 125
+bytes, and any frame or message past `WC_WS_MAX_FRAME` (1 MiB, `#ifndef`-overridable). Each
+sends the RFC's close code first (1002 protocol error, 1009 too big) so a well-behaved peer
+does not wait on a socket this side is dropping; the helper never closes the fd, because it is
+the handler's.
+
+The payload is allocated in the current arena, so a request arena means "this request".
+SSE is still the recommended path for live *updates* (§7b's stream, and §13d's `WLive`); a
+websocket is the escape hatch for a conversation that goes both ways.
+
 - The client half is `webc_subscribe("/api/stream", "sync", on_frame)`; a frame the
   bridge does not know by name (the `ping` above) is ignored, which is what heartbeats
   want. Decode frames into a private generation arena and `persist()` anything that
@@ -576,6 +636,17 @@ static void stream_run(Response *r, void *vp) {
   fails, which the heartbeat bounds to one interval.
 - A stream parks its task on the channel and on writes; the stall monitor does not
   count it (it is a streamed response, not a stuck handler).
+- **A stream write has a deadline, and a write that misses it ends the stream.** An ordinary
+  response may park thirty seconds on a slow reader, because a slow reader will eventually
+  read; a stream's peer is a browser tab that may already be gone, and the only thing in the
+  loop that notices is the write. Two seconds (`WEBC_STREAM_WRITE_MS` to change it) is the
+  budget for one frame, headers included, and a frame that cannot land closes the stream: the
+  pump returns, the room loses one subscriber, the worker is free. The alternative is not a
+  hung tab, it is a hung *engine* — five abandoned tabs stalled a real server at
+  `server stalled served=122 inflight=1`, with the SSE pump holding the last worker and the
+  keepalive retrying the same thirty-second park every fifteen seconds. `wc_stream_stalls()`
+  is the count, and the first one logs once with its own message so the cause is in the log
+  rather than inferred from a stalled counter.
 
 
 `res_file(status, path)` is a complete HTTP file response, not a path and a length. It

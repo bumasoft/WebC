@@ -20,6 +20,18 @@ class Node_ {
     this._text = '';
     this._events = {};
     this.__webc = undefined;
+    // The properties a form control has in a real DOM, and the reason the patch stream has a
+    // `prop` op at all: `checked` is not its attribute, and a fake DOM that only knew
+    // attributes could never catch that.
+    const low = tag ? String(tag).toLowerCase() : '';
+    if (low === 'input') {
+      this.checked = false;
+      this.indeterminate = false;
+      this.value = '';
+    } else if (low === 'select') {
+      this.value = '';
+      this.selectedIndex = -1;
+    }
   }
   get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
   get attributes() { return Array.from(this._attrs, ([name, value]) => ({ name, value })); }
@@ -456,6 +468,56 @@ console.log('bridge: submit is taken over, once');
   const e = root.children[0].children[0].dispatch('submit');
   ok(!!e.defaultPrevented, 'the native submit was prevented');
   ok(got && got.id === 1 && got.ev === 'submit', 'the form handler ran once');
+  delete globalThis.webcDispatch;
+}
+
+console.log('bridge: a property op drives the state an attribute cannot');
+{
+  // Three of the four ways a checkbox used to be undrivable were on this side: an empty
+  // `checked` attribute read as *unchecked*, the attribute never reaching the property once
+  // script had written it, and no way to say "false" at all (dx spec 3.10, 3.11).
+  const doc = new Document();
+  const root = new Node_(doc, 1, 'div');
+  const badBefore = WEBC.diagnostics().badOps;
+  WEBC.hydrate(root, ['mount 0 replace #root', 'create 1 0 input', 'attr 1 type checkbox',
+    'prop 1 checked true'].join('\n') + '\n');
+  const box = root.children[0];
+  eq(box.checked, true, 'the first paint is checked');
+  WEBC.apply('prop 1 checked false\n');
+  eq(box.checked, false, 'and false is a value the stream can carry');
+  box.checked = true; // the human clicked it: script has now written the property
+  WEBC.apply('prop 1 checked false\n');
+  eq(box.checked, false, 'a later property op still moves it, which an attribute op cannot');
+  WEBC.apply('prop 1 checked !\n');
+  eq(box.checked, false, '`!` is the applier\'s own default');
+  eq(WEBC.diagnostics().badOps - badBefore, 0, 'the bridge understood the op');
+}
+
+console.log('bridge: a hooked checkbox still toggles — the click is not swallowed');
+{
+  // A blanket preventDefault on every bound click cancelled the browser's own activation,
+  // so a checkbox never toggled and `change` never fired: the binding ran and the box stayed
+  // put (dx spec 3.11). The module still owns a *button*'s click.
+  const doc = new Document();
+  const root = new Node_(doc, 1, 'div');
+  const seen = [];
+  globalThis.webcDispatch = (id, ev) => { seen.push(id + ':' + ev); };
+  WEBC.hydrate(root, ['mount 0 replace #root', 'create 1 0 form',
+    'create 2 1 label', 'create 3 2 input', 'attr 3 type checkbox', 'listen 3 click',
+    'create 4 1 button', 'listen 4 click'].join('\n') + '\n');
+  const box = root.children[0].children[0].children[0];
+  const clicked = box.dispatch('click');
+  eq(!!clicked.defaultPrevented, false, 'the checkbox keeps its own activation');
+  eq(seen.length, 1, 'and the action still ran');
+  // a click on the label that wraps a checkbox is the label's default too
+  const label = root.children[0].children[0];
+  const onLabel = label.dispatch('click');
+  eq(!!onLabel.defaultPrevented, false, 'a label keeps its default');
+  // a button is markup the module answers: letting the browser act as well is the double
+  // submit the cancel exists to stop
+  const button = root.children[0].children[1];
+  const btn = button.dispatch('click');
+  eq(!!btn.defaultPrevented, true, 'a button click is still taken over');
   delete globalThis.webcDispatch;
 }
 

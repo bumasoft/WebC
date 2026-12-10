@@ -6,8 +6,8 @@ generated and never edited.
 
 ## What is in this file
 - line 10: `docs/reference.md` — 1. House rules
-- line 26: `docs/reference.md` — 2. Core
-- line 148: `docs/reference.md` — 3. Collections
+- line 32: `docs/reference.md` — 2. Core
+- line 207: `docs/reference.md` — 3. Collections
 
 ---
 
@@ -23,6 +23,12 @@ generated and never edited.
    run time except `webc.json` (the CLI).
 5. **The reason is next to the code.** A non-obvious choice is explained where it is
    made, in the comment above it, and in the page of this reference that covers it.
+6. **A framework name is a name an app may already have taken.** Every new public name is a
+   possible `static` helper in a project that predates it, and the diagnostic for that
+   collision (`static declaration of 'x' follows non-static declaration`) names neither the
+   header nor the framework — it reads as a bug in the app's own file. Prefer stems an app is
+   unlikely to claim (`wc_*` for verbs, a namespace per module), and when a new name is
+   generic enough to be tempting (`frame_free`, `node_add`, `run`), say so in the changelog.
 
 ---
 
@@ -54,9 +60,37 @@ What to use in an app, instead of an arena:
 Text s = fmt("%s/%lld", prefix, (long long)id);  // lives for this scope
 str  v = fmt_s("%s/%lld", prefix, (long long)id); // the same, as a str: no conversion needed
 Text t = text_of(some_str);                       // a str -> Text: a NUL-terminated copy
-str  w = WC_AS_STR(s);                            // a Text, a str or a literal -> str, no copy
+str  w = WC_STR(s);                               // a Text, a str or a literal -> str, no copy
+Text u = WC_TEXT(s);                              // either -> Text, and it names the type it gives
 Text keep = persist(s);                           // lives for the process
+char *own = wc_alloc_owned(64);                   // the heap, owned: pair with wm_free()
 ```
+
+`WC_STR` and `WC_TEXT` are the pair, named after what they return: the byte view, and the C
+string. `WC_AS_STR` is the older spelling of `WC_STR` and still works; `WC_TEXT` is new
+because `text_of` takes a `str` only, so the "I have a `str`, I want a `Text`" direction had
+no macro at all and the compiler error named neither the fix nor the other door.
+
+**The one allocation with a lifetime you can rely on is `wc_alloc_owned`.** `wc_alloc_zero`
+(and `arena_alloc`) take memory from the *current arena*, which means an object built inside
+a request dies with that request — and an object that outlives it keeps working until it
+doesn't, in a place with nothing to do with the code that allocated it. `wc_alloc_owned`
+returns heap memory that belongs to whoever asked, so the question "when does this die" has
+one answer and it is `wm_free`:
+
+```c
+CacheEntry *e = wc_alloc_owned(sizeof *e);          // owned, zeroed? no: see below
+CacheEntry *z = wc_alloc_owned_zero(sizeof *z);     // owned and zeroed
+...
+
+wm_free(e);
+```
+
+The name is deliberately the long one: `wc_alloc_owned` in a diff is visible, and it says out
+loud what `wc_alloc_zero` hides (a borrow from an arena you did not choose). It is not a
+replacement for arenas — request-scoped work should still borrow — it is the safe spelling
+for the handful of objects that are genuinely longer-lived than the scope that makes them,
+like a registry, a connection pool, or an engine's book.
 
 There are two string types and they are both ordinary: **`Text`** is a `char *` that `fmt()`
 returns and that markup helpers accept, and **`str`** is a `{ptr, len}` slice that model
@@ -114,6 +148,31 @@ allocated in the arena `a` — nothing is copied. The separator is matched byte-
 separators that matter in practice that cannot land inside a codepoint (an ASCII byte never
 occurs inside a multi-byte UTF-8 sequence, and UTF-8 is self-synchronizing), and a separator
 made purely of continuation bytes is the documented exception.
+
+**A `str` you need as a constant.** `str_lit("m5")` is a compound literal: fine as a value,
+not a constant expression, so a static table of them has no spelling that reads naturally —
+`static const str O[] = {"mid", "opposite"}` is read as four fields and fails with
+*"incompatible pointer to integer conversion initializing 'size_t'"*, which points at the
+string and not at the missing `{.p, .n}`:
+
+```c
+static const str ONE[2] = {WC_SLIT("mid"), WC_SLIT("opposite")};   // a table of literals
+WC_STRLIST(FRAMES, "m5", "m15", "h1", "d1");                       // the table and a VecStr over it
+for (i32 i = 0; i < FRAMES.n; i++) use(FRAMES.at[i]);
+```
+
+`WC_STRLIST` declares `FRAMES_items` (the array) and `FRAMES` (a `VecStr` pointing at it), so
+a settings/enum/timeframe list is one line and iterates with the collection verbs of §3. Both
+live in the object file: no arena, no boot-time setup.
+
+**An opaque type comes back as a pointer, never by value.** A header that declares
+`typedef struct AwSettings AwSettings;` and then `AwSettings aw_settings_parse(str)`
+does not compile for anyone who calls it — a return by value needs the complete type, so
+every caller re-declares the struct, and the "opaque" header only hides the layout from
+nobody. The pair is: an opaque type is handed back as `AwSettings *` (the handle owns its
+storage; the doc names what frees it), or the type is complete and the value can travel.
+There is no third shape, and the error when you try it (`incomplete type … is not
+assignable`) names the return, not the typedef.
 
 **Errors.**
 
@@ -189,6 +248,18 @@ VecF64 *means = vec_new(f64);        // a collection of pointers: vec_new(Story)
 apps wrote the three lines by hand. The paste now lands on the prelude's own type. The other
 direction is a redeclaration (`Vec(str)` would declare `Vecstr` a second time), so a primitive
 collection is *named*, never re-declared: `Vec(i64)` is what `webc lint` reports.
+
+**Reading a builder as bytes.** `buf_str(&b)` is the `str` view of a builder; the other two
+readers are the ones that keep coming up, and both used to need a cast:
+
+```c
+str   v = buf_view(&b);     // the same bytes as buf_str, named for a read-only view
+Bytes y = buf_bytes(&b);    // the same bytes as an owned-bytes type, for a signature that wants one
+```
+
+The difference is not the bytes, it is the type: a `Bytes` is a `{data, len}` pair whose data
+is `char *`, and a function that takes one (`res_bytes(200, ...)`, a hash, a socket write)
+cannot take a `str` without a cast that turns off the check the type was carrying.
 
 **The argument is the collection, not its address.** A value goes as `&todos`, a
 `VecTodo *` from `db_all()` goes as it is — one `&` too many is a `VecTodo **`, and that

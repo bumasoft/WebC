@@ -221,8 +221,53 @@ client_main {
     // …and the live pair is the rule: declared and opened is quiet, declared alone is not
     if (clean.includes('never opened'))
       fail('a live link that is opened was still reported as never opened:\n' + clean);
+    // 3.28: a hook name that is computed at run time. The pass cannot read it, and saying
+    // "bind to a name no view declares" is then a false negative about the app.
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'webc-hook-'));
+    try {
+      fs.mkdirSync(path.join(dir2, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir2, 'webc.json'), JSON.stringify({
+        name: 'hook', server: ['src/routes.c'], shared: ['src/view.c'], client: ['src/client.c'],
+      }));
+      const view = (comment) => `
+#include <webc/web.h>
+void the_view(WBuild *b, long long id) {
+  (void)b;
+  if (id) ${comment}named(id ? "f_sy" : "f_tf");
+  el("div") { named("plain"); }
+}
+`;
+      const client = `
+#include <webc/frontend.h>
+action(f_pick) { }
+client_main { bind("f_sy", "click", f_pick); return 0; }
+`;
+      fs.writeFileSync(path.join(dir2, 'src', 'client.c'), client);
+      fs.writeFileSync(path.join(dir2, 'src', 'routes.c'), '// nothing to see\n');
+      fs.writeFileSync(path.join(dir2, 'src', 'view.c'), view(''));
+      // --verbose, because a note prints its line there and this check is about the note
+      const bare = execFileSync(CLI, ['check', '--verbose'], {
+        cwd: dir2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      }).toString();
+      if (bare.includes('the control cannot fire'))
+        fail('a computed named() was reported as a bind to a name no view declares:\n' + bare);
+      if (!bare.includes('named() with a name this pass cannot read'))
+        fail('the computed name was not noted at all:\n' + bare);
+      if (!/view\.c:\d+/.test(bare))
+        fail('the note does not name the file and line of the computed named():\n' + bare);
+      // …and the documented escape: declare it once, and the pass is checkable again
+      fs.writeFileSync(path.join(dir2, 'src', 'view.c'), view('// webc:hook f_sy \n  '));
+      const declared = execFileSync(CLI, ['check', '--verbose'], {
+        cwd: dir2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      }).toString();
+      if (declared.includes('cannot read') || declared.includes('cannot fire'))
+        fail('// webc:hook did not declare the name:\n' + declared);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
     console.log('  ok   nine bugs named, prose is not a wiring, the list note names state_own, the',
-                'component note counts call sites, the live pair is the rule, clean fixture clean');
+                'component note counts call sites, the live pair is the rule, clean fixture clean,',
+                'a computed hook name is named with its line and declared with // webc:hook');
   } catch (e) {
     fail('the CLI run itself failed: ' + (e.stderr || e.message).slice(0, 400));
   } finally {

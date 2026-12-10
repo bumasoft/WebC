@@ -319,6 +319,18 @@ static str hand_built(Todo *post, const char *const *KEYWORDS) {
 }
 ```
 
+The tree you parsed and the writer you build are the same bytes in both directions:
+`json_encode_val(a, v)` writes a `JVal` back out as text — key order and array order exactly
+as the tree holds them, numbers spelled the way the tree spelled them (`is_int` decides
+between the integer and the float form, so `1` stays `1` and `1.0` stays `1.0`), strings
+escaped by the writer's own escaper. That is the one thing a proxy or a re-serialiser needs,
+and it used to be a hand-written walker in every app, each with its own idea of escaping:
+
+```c
+JParse p = json_parse(a, body);
+str back = json_encode_val(a, p.v);     // the same document, re-encoded
+```
+
 `jw_obj_in` / `jw_arr_in` are the `el(...)` pattern applied to the writer: the block closes
 itself, `break` and `return` included. `jw_kv_*` skips the key *and* the value when the value
 is absent, because `"datePublished":""` is not a date — it is a claim a reader has to guess

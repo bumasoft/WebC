@@ -21,6 +21,7 @@
 #pragma once
 
 #include <webc/dom.h>
+#include <webc/pp.h>
 
 // Conditional class names without the format string: the classes that are present,
 // space-joined, empty ones skipped. Four rotating buffers, because an author may build
@@ -44,7 +45,19 @@ static inline const char *wc_classes(const char *a, ...) {
   out[n] = 0;
   return out;
 }
-#define classes(...) wc_classes(__VA_ARGS__, (const char *)nullptr)
+// Every argument is dispatched on its own type before it reaches the vararg. `wc_classes` is a
+// C vararg, so a `str` used to compile and be read as a `const char *` — the struct's own bytes
+// went into the attribute (`class="chip \uFFFD\x15\x01"`): the one mistake here that produced
+// neither an error nor a wrong-looking page. A `str` now becomes a `Text` (a copy in the
+// current arena, which is what a render has), and a `Text`, a literal and a `BOOL`-ish `0`/`NULL`
+// pass unchanged.
+static inline const char *wc_class_of_str(str s) { return text_of(s); }
+static inline const char *wc_class_of_cstr(const char *s) { return s; }
+// The _Generic picks a *function*, not a conversion: `text_of(x)` in the unselected branch
+// would still have to type-check, and `text_of` cannot take a `char *`.
+#define WC_CLASS_ARG_(x_) _Generic((x_), str: wc_class_of_str, default: wc_class_of_cstr)((x_))
+#define WC_CLASS_LIST_(...) WC_MAP(WC_CLASS_ARG_, __VA_ARGS__)
+#define classes(...) wc_classes(WC_CLASS_LIST_(__VA_ARGS__), (const char *)nullptr)
 
 // A switch is a button with a state, not a checkbox: the state lives in a signal, so it
 // is drawn from the signal every time rather than carried by the browser.
