@@ -126,6 +126,18 @@ client half; the [components] guide is the long version.
 - **Strings belong to a scope.** `fmt()` lives in the request or the render; `persist()` is the one
   escape hatch. The [mental model] page makes this one idea do most of the work.
 
+## The spellings that do have an exact equivalent
+
+The dictionary is short where the language already agrees, and these four are the ones that
+otherwise become a hand-written function in the port:
+
+| JavaScript | WebC |
+| --- | --- |
+| `String(n)`, `n.toFixed(2)` | `fmt_js_num(n)`, `fmt_js_fixed(n, 2)` — the shortest digits that round-trip, `1e+21`/`1e-7` thresholds, `NaN`/`Infinity`, `0` for `-0`, and halves away from zero (checked against a table generated from Node) |
+| `JSON.stringify(v)` on a parsed tree | `json_encode_val(a, v)` — key order and number spelling as the tree holds them |
+| `s.length`, `s.slice(i, j)` | `s.n`, `str_sub(s, i, j)` — a `str` is a pointer and a length, and `WC_STR`/`WC_TEXT` are the two conversions |
+| `new URL(location).searchParams.get("token")` | `query_param("token", "")` — a whole-name match, percent-decoded, with or without the leading `?` |
+
 ## Where to go next
 
 - [The mental model] — five ideas, and everything else follows from them.

@@ -196,6 +196,17 @@ GET("/api/board/7/stream") { return sse(stream_run, &g_sub); }
 The framework's `live.h` is that loop, with the coalescing: a hundred writes inside one frame produce
 one send, and a client that was slow gets the newest document rather than a queue of them.
 
+**A stream write has a deadline, and missing it ends the stream.** An ordinary response may park
+thirty seconds on a slow reader, because a slow reader eventually reads; a stream's peer is a tab
+that may already be gone, and the only thing in the loop that notices is the write. A frame has two
+seconds (`WEBC_STREAM_WRITE_MS` to change it, headers included), and a write that cannot land closes
+the stream: the pump returns, the room loses one subscriber, the worker comes back. The alternative
+is not a hung tab — it is a hung *engine*: five browser tabs navigated away mid-stream parked a
+worker each and left a real server at `server stalled served=122 inflight=1`, with the heartbeat
+retrying the same thirty-second park every fifteen seconds. `wc_stream_stalls()` is the count, and
+the first one logs with its own message, so "the stream is where it hung" is in the log rather than
+inferred from a counter.
+
 ## More than one process
 
 A room lives in the process. Behind a load balancer, put Redis pub/sub underneath:

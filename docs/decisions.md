@@ -202,3 +202,81 @@ code. Measured: 0 warnings across all examples in a real build; the one warning 
 from compiling the stdlib's browser-only source directly, outside the build's flag set. The lint
 layer speaks only for fields whose type the index knows: a plain struct's `.name = "x"` is correct
 C, `in.email` is a whole-str copy, and `str_lit(...)` is the fix — none of them are the trap.
+
+**It is an error now (DX spec D20).** A warning that a scaffolded app never reads is a warning the
+compiler paid for and nobody collected: of the seventy-one diagnostics a port of a 16k-line app
+carried, this was the only class that failed at runtime rather than at compile time, and it failed
+hours later as a validation message about a field that looked populated. `-Werror=missing-field-
+initializers` is on for first-party sources, relaxable the usual way (`-w`, `-Wno-error=…` in the
+project's `cflags`), and `webc doctor` prints which policy is in force, so "the initialiser warning
+is on in this project" is a row rather than a belief.
+
+## D14 — The patch stream carries properties, not only attributes
+
+A checkbox rendered with `checked(f->on)` compiled, rendered `checked=""` for `true`, and came back
+unticked in the browser. The cause is not the renderer: `checked` is a DOM **property**, the
+browser's dirty flag pins `.checked` after any script writes it, and `setAttribute("checked", "")`
+is a no-op on a node the user (or the applier) has already touched. `setAttribute` is a value
+assignment for the attribute table and an *event* for the property: it runs the same update steps
+the user's click runs, which is why writing it twice re-fires the change.
+
+So the patch stream carries properties next to attributes, distinguished by a leading `#` in the
+same list (`#checked`, `#indeterminate`, `#value`, `#selectedIndex`) — not a new op in the snapshot,
+the diff and the sweep, but a second kind of entry in the list they already carry. The server half
+translates `#checked` back to a real attribute for the first paint, so a page with no JavaScript is
+still correct, and a render that stops writing a property writes it back (`false`), because "the app
+stopped setting it" and "the app wants it off" are the same request.
+
+The four are the ones a form needs and the ones the DOM defines as properties with a dirty flag.
+`disabled`, `selected` and `required` stay attributes: the browser reads them from the markup on
+every access, so an attribute write is the whole story and a property write would be a second
+spelling of the same thing.
+
+## D15 — A hooked click no longer cancels the default on native controls
+
+`bind("x", "click", …)` used to call `preventDefault()` on every event it saw. That is right for an
+`<a>` (the app navigates) and for a `<button>` in a form (the app posts), and wrong for a `<label>`,
+a `<summary>`, an `<option>` or a `<select>`: the browser's default there *is* the behaviour the app
+wants, and cancelling it makes a checkbox unreachable by its label and a `<details>` unopenable.
+
+The decision is per event target, made in the browser half: `label`, `summary`, `option` and
+`select` keep their default; an `input` keeps it for `checkbox`/`radio` and yields it otherwise; `a`
+and `button` do not. It is a behaviour change, and it is in the changelog under `Changed` rather than
+`Fixed`, because the old behaviour was a decision too — it is just difficult to remember making it.
+
+## D16 — The schema gate fails on a missing table or column
+
+`webc check` compared the models with the database it found, and reported `schema ok` when it found
+none — or, worse, compared `n` models against a registry of `count` and skipped the last model in
+any app that had an internal row type. Both halves are fixed: the walk runs over the registry, and
+when there is no database the migrations are replayed into a scratch one, so the comparison is with
+the schema the app *will* have rather than the one a previous run happened to create.
+
+A missing table or column is a failure, not a note: it is the difference between a 500 in production
+and a green gate. A column the database has and the model does not is a note, because it is what a
+rollback looks like. And the first line names the comparison that ran (`models compared with
+migrations/`), so "the schema is fine" is never a guess. An app whose database is deliberately ahead
+of the migrations sets `"allow_schema_drift": true` and reads the lines without failing.
+
+## D17 — `js_str` guarantees termination
+
+`js_str(r)` returned the slice the bridge holds (`js_value(r)->s`), which is not NUL-terminated: the
+first thing every caller wrote was `str_eq(js_str(r), "done")`, which reads past the value into
+whatever the arena has next. It returns a copy now, terminated, and `js_value(r)->s` remains the
+slice for a caller that wants the exact bytes without an allocation. The cost is one arena copy per
+call; the benefit is that the obvious line is the correct one.
+
+## D18 — Stream writes get a deadline
+
+A stream write had the ordinary 30-second socket timeout. A slow reader needs that window; a
+browser tab that navigated away mid-stream does not, and cannot be told apart from one that is
+slowly reading until the write fails. Five abandoned tabs parked five workers and left a real
+instance logged at `server stalled served=122 inflight=1` — an engine that was fine, serving
+nothing, with a heartbeat retrying the same park every fifteen seconds.
+
+A stream frame now has two seconds (`WEBC_STREAM_WRITE_MS` to change it) and a write that misses it
+ends the stream: the pump returns, the room loses a subscriber, the worker comes back.
+`wc_stream_stalls()` counts the streams that window closed, and the first one logs with its own
+message so "the stream is where it hung" is in the log. The 256-stream cap that was proposed beside
+it is not implemented: it needs a lifecycle counter to be honest about what it refuses, and the
+deadline is what actually fixed the stall.

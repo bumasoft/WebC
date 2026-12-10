@@ -48,6 +48,27 @@ view(Ruler) {                    // client-only: the action is in this file
 
 Everything structural — an `if`, a `for_each`, a `part`, a new node — still needs the render.
 
+**A `js()` call from an action runs before that action's render.** The patch batch is the last thing
+an action produces, so a DOM write from the action body is overwritten a moment later by the render
+it had not yet asked for — the classic case is a `checked` you set and watched go back. `after_patch`
+is the same call, one render later:
+
+```c
+// src/client.c — the state change renders; this lands after its patch
+#include <webc/web.h>
+
+state(i32, choice, 0);
+
+action(pick) {
+  set(choice, 3);
+  after_patch("focus", "#choice");      // after the batch, not before it
+}
+```
+
+`after_patch` takes the same arguments and the same type dispatch as `js()`, up to sixteen queued
+calls per drain (the batch drains them, and a deferred call that queues another gets a few further
+rounds, not a cycle). Anything that must survive longer than the drain belongs in a signal.
+
 ## Declaring state
 
 Three declarations, one rule between them: *what is this state one of?*
@@ -175,6 +196,32 @@ Keyed lists (`for_each`) reuse nodes by key rather than by position, which is wh
 cheap and keeps focus in the right input. See [Parts and components](../guides/components.html) for
 the function-shaped pieces.
 
+**Unkeyed children are matched by position, so a branch that changes shape in place keeps the old
+node.** This is the one rendering bug that never says anything: an empty-state block becoming a card
+inside the same parent —
+
+```c
+// src/view.c — the trap: both branches are one child in the same slot
+#include <webc/shared.h>
+
+static void grid(i64 n, Text title) {
+  if (n == 0) el("div") { class_("empty"); text("No rows yet"); }
+  else        el("div") { class_("card");  text(title); }
+}
+```
+
+— patches the placeholder's node (its classes change, its children are matched against the
+placeholder's, usually none) and the card draws empty. Two fixes, and both are one line: key the
+collection with `for_each(item, rows, key)`, so identity is the row and no row can inherit another's
+slot, or give each branch an element of its own so the shapes never share a position. In a dev build
+the framework reports the element it happened to, once per (was, now) pair, and names both fixes:
+
+```
+[webc] <div.empty> became <div.card> inside #grid and the old node was patched in place — children
+       are matched by position, so a placeholder that turns into content keeps the placeholder's
+       node. Key the children with for_each(p, vec, key), or give each branch its own element
+```
+
 ## Several pages, one module
 
 Every example so far is one view per app. A real app has pages, and the client module decides per
@@ -238,7 +285,10 @@ See [Live](../guides/live.html) for the stream side of the same switch and
 - **`class_()` replaces the attribute.** A second `class_()` on the same element is not additive:
   compose the whole class string in one `class_fmt()` call.
 - **`str` is not a C string.** It is a pointer and a length: print it with `%.*s` and its length,
-  and copy it with `str_cdup(a, s)` when something downstream needs a NUL.
+  and copy it with `str_cdup(a, s)` when something downstream needs a NUL. The two coercions are
+  named after what they give you — `WC_STR(x)` is the byte view of a `Text` or a `str`,
+  `WC_TEXT(x)` is the NUL-terminated copy — and the request helpers that read like text have a
+  `_text` door for the same reason (`query_text`, `cookie_text`).
 - **Framework macro names are plain words.** `<webc/*.h>` defines 104 lowercase words as macros —
   `show`, `head`, `html`, `state`, `set`, `text`, `attr`, `page`, `first`, `last`, `name`, `key`. A
   local helper called `show()` will not compile, and the error will point somewhere confusing.

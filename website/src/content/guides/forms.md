@@ -246,6 +246,39 @@ because it is going next to the field they just filled in. A body that is not a
 `multipart/form-data` upload says so — *"a `<form>` with enctype set sends one"* — which is the
 mistake that actually happens.
 
+## The controls whose state is a *property*
+
+A checkbox, a radio, the indeterminate state of a "select all", a `<select>`'s chosen option: those
+are DOM **properties**, not attributes, and `setAttribute` cannot set them. The browser's own dirty
+flag pins `.checked` once a script writes it, and `checked=""` reads back as *off* — which is why
+this is the one place where a form that "looks right" in the first paint can be unclickable
+afterwards. The framework writes the property, so the view is the whole story:
+
+```c
+// src/view.c — a checkbox, a tri-state box and a select, each in its own spelling
+#include <webc/shared.h>
+
+static void controls(bool notify, i64 sel, i64 all, Text tf) {
+  el("label") { class_("check");
+    el("input") { type_("checkbox"); name("notify"); checked(notify); }
+    text(" Email me");
+  }
+  el("input") { type_("checkbox"); indeterminate(sel > 0 && sel < all); }
+  el("option") { attr("value", "m15"); text("M15");
+    attr_b("selected", str_eq(WC_STR(tf), str_lit("m15"))); }
+}
+```
+
+- `checked(on)` / `indeterminate(on)` write the property; the first paint still emits the real
+  `checked` attribute, so the no-JavaScript page is correct too, and a render that stops writing one
+  writes it back.
+- `attr_b("name", on)` is the present-when-true attribute for everything that only means something
+  by existing — `selected`, `hidden`, `open`, `aria-expanded`. `attr("selected", false)` writes
+  `selected="false"`, which is present, and therefore selected.
+- A hooked click no longer cancels the browser's own behaviour on a control the browser activates:
+  a `<label>` still toggles its checkbox, `summary` still opens a `details`, an `option` still
+  selects. `<a>` and `<button>` remain the app's — that is the half you are taking over on purpose.
+
 ## Accessibility is part of the form
 
 `form_fields()` emits a `<label>` bound by `for`, an `aria-describedby` pointing at the error, and

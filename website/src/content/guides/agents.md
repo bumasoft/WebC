@@ -24,8 +24,8 @@ the need to think.
 
 ## 1. `AGENTS.md`, which the scaffold writes
 
-Every `webc new` writes one into the app, next to `webc.json`. Eight lines, and each one is a mistake
-an agent makes by default:
+Every `webc new` writes one into the app, next to `webc.json`. Each line is a mistake an agent makes
+by default, and the form the framework refuses to let it write:
 
 ```markdown
 # Working in a WebC app
@@ -41,7 +41,16 @@ every change — a failed build comes back in WebC's words, not the compiler's.
   Never write a JSON body, a form parser or a SQL statement by hand.
 - No arena, no allocator in app code: `fmt()` builds into the current scope,
   `persist()` is the one escape hatch for a value that outlives it.
-- Add a column as a file in `migrations/`; the server applies it at boot.
+- Add a column as a file in `migrations/`; the server applies it at boot, and
+  `webc check` compares the models with the tables you will actually have.
+- A form control's state is a DOM *property*, not an attribute: `checked(on)`,
+  `indeterminate(on)`, and `attr_b("selected", on)` for a boolean attribute.
+  `attr("checked", "checked")` writes an attribute the browser ignores.
+- Children are matched by **position**: give each `if` branch its own element, or
+  key the list with `for_each(x, vec, key)` — a placeholder that turns into
+  content otherwise keeps the placeholder's node and renders empty.
+- A `js()` call from an action runs *before* that action's render; use
+  `after_patch()` when the DOM write has to land after it.
 - Authored HTML that is not interpolated is a file under `partials/`, included by
   `partial("name")` — head chrome is a file edit, not a C string of escaped quotes, and
   `webc check` verifies every name has its file.
@@ -118,6 +127,13 @@ of the framework a consequence rather than a list of rules:
 Then the loop, the shape of a project, five recipes (add a field, add a page, add an endpoint, read a
 request, make a button act), the rules that bite, and a routing table: which leaf to read for which
 task.
+
+**"The five silent failures" is the section that earns the most.** They are the mistakes that
+compile, run, and render something almost right: a child of a different shape patched in place, a
+form control's state written as an attribute, a `js()` call from an action landing before that
+action's render, a `js_str()` read as a C string, a `classes()` vararg that stops at a `NULL`. No
+compiler and no gate can name those — the symptom is hundreds of lines away — so the skill names them
+and points at the one line in a dev build that does (the patch-shape report).
 
 ### Why the leaves are generated
 

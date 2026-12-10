@@ -173,6 +173,9 @@ webc test --test=rejects   # every test whose name contains &quot;rejects&quot;
 webc test --list           # what would run
 webc test --watch          # re-run on save, clearing the screen each pass</code></pre></div>
 <p><code>--filter</code> picks <em>suites</em> (and runs them whole); <code>--test</code> narrows by <em>name</em> across the suites you filtered. A name that matches nothing is an answer, not a failure — one flag for both would report &quot;no tests&quot; for a file you had just named.</p>
+<p><strong>One source that does not compile no longer takes the run with it.</strong> The app's sources are compiled fail-soft into <code>.webc/tests/obj/</code>, so a work-in-progress file costs the suites that needed it and nothing else:</p>
+<div class="code" data-lang="text"><div class="code__bar"><span class="code__lang">text</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-text">suite notes: blocked by src/wip.c (does not compile)</code></pre></div>
+<p>The other suites still run and still report, and the exit code is non-zero either way — the point is that a half-written function stops being a reason to learn nothing about the other twenty tests. Each object is cached on its source's <strong>content hash</strong> (not its timestamp), so an unchanged tree compiles nothing even after a checkout or a copy moved every mtime, and an edit invalidates exactly one object.</p>
 <h2 id="a-test-file">A test file<a class="h-anchor" href="#a-test-file" aria-label="Link to this section">#</a></h2>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// tests/notes_test.c — the whole file
 #include &lt;webc/test.h&gt;

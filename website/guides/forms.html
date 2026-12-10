@@ -318,6 +318,21 @@ POST(&quot;/apply&quot;) {
   return redirect(&quot;/thanks&quot;);   // up.name is the name this side made up
 }</code></pre></div>
 <p>Three arguments and one struct: <code>up.why</code> is a sentence for the person who uploaded it, not a code, because it is going next to the field they just filled in. A body that is not a <code>multipart/form-data</code> upload says so — <em>&quot;a <code>&lt;form&gt;</code> with enctype set sends one&quot;</em> — which is the mistake that actually happens.</p>
+<h2 id="the-controls-whose-state-is-a-property">The controls whose state is a <em>property</em><a class="h-anchor" href="#the-controls-whose-state-is-a-property" aria-label="Link to this section">#</a></h2>
+<p>A checkbox, a radio, the indeterminate state of a &quot;select all&quot;, a <code>&lt;select&gt;</code>'s chosen option: those are DOM <strong>properties</strong>, not attributes, and <code>setAttribute</code> cannot set them. The browser's own dirty flag pins <code>.checked</code> once a script writes it, and <code>checked=&quot;&quot;</code> reads back as <em>off</em> — which is why this is the one place where a form that &quot;looks right&quot; in the first paint can be unclickable afterwards. The framework writes the property, so the view is the whole story:</p>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/view.c — a checkbox, a tri-state box and a select, each in its own spelling
+#include &lt;webc/shared.h&gt;
+
+static void controls(bool notify, i64 sel, i64 all, Text tf) {
+  el(&quot;label&quot;) { class_(&quot;check&quot;);
+    el(&quot;input&quot;) { type_(&quot;checkbox&quot;); name(&quot;notify&quot;); checked(notify); }
+    text(&quot; Email me&quot;);
+  }
+  el(&quot;input&quot;) { type_(&quot;checkbox&quot;); indeterminate(sel &gt; 0 &amp;&amp; sel &lt; all); }
+  el(&quot;option&quot;) { attr(&quot;value&quot;, &quot;m15&quot;); text(&quot;M15&quot;);
+    attr_b(&quot;selected&quot;, str_eq(WC_STR(tf), str_lit(&quot;m15&quot;))); }
+}</code></pre></div>
+<ul><li><code>checked(on)</code> / <code>indeterminate(on)</code> write the property; the first paint still emits the real<p><code>checked</code> attribute, so the no-JavaScript page is correct too, and a render that stops writing one writes it back.</p></li><li><code>attr_b(&quot;name&quot;, on)</code> is the present-when-true attribute for everything that only means something<p>by existing — <code>selected</code>, <code>hidden</code>, <code>open</code>, <code>aria-expanded</code>. <code>attr(&quot;selected&quot;, false)</code> writes <code>selected=&quot;false&quot;</code>, which is present, and therefore selected.</p></li><li>A hooked click no longer cancels the browser's own behaviour on a control the browser activates:<p>a <code>&lt;label&gt;</code> still toggles its checkbox, <code>summary</code> still opens a <code>details</code>, an <code>option</code> still selects. <code>&lt;a&gt;</code> and <code>&lt;button&gt;</code> remain the app's — that is the half you are taking over on purpose.</p></li></ul>
 <h2 id="accessibility-is-part-of-the-form">Accessibility is part of the form<a class="h-anchor" href="#accessibility-is-part-of-the-form" aria-label="Link to this section">#</a></h2>
 <p><code>form_fields()</code> emits a <code>&lt;label&gt;</code> bound by <code>for</code>, an <code>aria-describedby</code> pointing at the error, and the <code>inputmode</code> and <code>autocomplete</code> the field's kind implies. <code>form_errors()</code> puts each message in a live region, so a screen reader hears what changed. <code>overlay.h</code> and <code>keys.h</code> follow the same rule: the ARIA is in the component, not in each app.</p>
 <h2 id="see-also">See also<a class="h-anchor" href="#see-also" aria-label="Link to this section">#</a></h2>
@@ -339,6 +354,7 @@ POST(&quot;/apply&quot;) {
 <li class="toc__l2"><a href="#validation-three-ways">Validation, three ways</a></li>
 <li class="toc__l2"><a href="#enhancing-it">Enhancing it</a></li>
 <li class="toc__l2"><a href="#uploads">Uploads</a></li>
+<li class="toc__l2"><a href="#the-controls-whose-state-is-a-property">The controls whose state is a property</a></li>
 <li class="toc__l2"><a href="#accessibility-is-part-of-the-form">Accessibility is part of the form</a></li>
 <li class="toc__l2"><a href="#see-also">See also</a></li>
 </ul></aside></div>

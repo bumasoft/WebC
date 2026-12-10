@@ -6,7 +6,7 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/stdlib.md`
-- line 256: `docs/reference.md` — 12i. The standard library: `webc/<module>.h`
+- line 262: `docs/reference.md` — 12i. The standard library: `webc/<module>.h`
 
 ---
 
@@ -93,6 +93,12 @@ client_main {
 The backdrop and the panel are **siblings**, not parent and child, because a scrim that wraps the
 panel cannot tell a click outside from a click inside. That defect was found by an app (`examples/board`'s
 new-card dialog submitted nothing and closed instead), and the fix belongs in the module.
+
+`dialog()` **owns its DOM**: it renders `<dialog class="dialog">` inside a `.scrim`, and those class
+names are the contract. A stylesheet written for `#modal .panel` will find nothing to style — a
+working dialog that looks like unstyled HTML — so either style `.dialog`/`.scrim` (or pass a class
+through `WOverlay`), or write the markup yourself and toggle a class, which is the right answer when
+your CSS already describes the modal.
 
 `keys` is one table that both binds and documents:
 

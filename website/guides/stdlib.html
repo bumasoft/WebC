@@ -203,6 +203,7 @@ client_main {
   return 0;
 }</code></pre></div>
 <p>The backdrop and the panel are <strong>siblings</strong>, not parent and child, because a scrim that wraps the panel cannot tell a click outside from a click inside. That defect was found by an app (<code>examples/board</code>'s new-card dialog submitted nothing and closed instead), and the fix belongs in the module.</p>
+<p><code>dialog()</code> <strong>owns its DOM</strong>: it renders <code>&lt;dialog class=&quot;dialog&quot;&gt;</code> inside a <code>.scrim</code>, and those class names are the contract. A stylesheet written for <code>#modal .panel</code> will find nothing to style — a working dialog that looks like unstyled HTML — so either style <code>.dialog</code>/<code>.scrim</code> (or pass a class through <code>WOverlay</code>), or write the markup yourself and toggle a class, which is the right answer when your CSS already describes the modal.</p>
 <p><code>keys</code> is one table that both binds and documents:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">// src/client.c — one table that binds and documents
 #include &lt;webc/web.h&gt;

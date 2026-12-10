@@ -14,6 +14,20 @@ webc test --watch          # re-run on save, clearing the screen each pass
 filtered. A name that matches nothing is an answer, not a failure — one flag for both would report
 "no tests" for a file you had just named.
 
+**One source that does not compile no longer takes the run with it.** The app's sources are compiled
+fail-soft into `.webc/tests/obj/`, so a work-in-progress file costs the suites that needed it and
+nothing else:
+
+```
+suite notes: blocked by src/wip.c (does not compile)
+```
+
+The other suites still run and still report, and the exit code is non-zero either way — the point is
+that a half-written function stops being a reason to learn nothing about the other twenty tests. Each
+object is cached on its source's **content hash** (not its timestamp), so an unchanged tree compiles
+nothing even after a checkout or a copy moved every mtime, and an edit invalidates exactly one
+object.
+
 ## A test file
 
 ```c

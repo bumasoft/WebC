@@ -172,7 +172,7 @@
 <div class="table-wrap"><table><thead><tr><th>Give it</th><th>What it carries</th><th>Who reads it</th><th>Cost</th></tr></thead><tbody><tr><td><code>AGENTS.md</code> + <code>.webc/docs/</code></td><td><code>webc check</code> as the gate, the half rules, <code>fmt()</code>/<code>persist()</code>, migrations, &quot;believe the lint&quot; — and the documentation itself, in the app</td><td>any tool that reads <code>AGENTS.md</code> — which is most of them, with no setup</td><td>a file <code>webc new</code> already wrote</td></tr><tr><td><code>skills/webc/</code></td><td>the five ideas, the loop, recipes, the traps, and fourteen reference leaves generated from this documentation</td><td>harnesses that read a skills folder — Claude Code, pi, and the ones that follow the same layout</td><td>one symlink</td></tr><tr><td><code>webc mcp</code></td><td>the project index, the surface, the gate, the tests, and a dev server it can read</td><td>clients that speak the Model Context Protocol</td><td>one block of JSON in a config file</td></tr></tbody></table></div>
 <p>They are layers, not alternatives. The <code>AGENTS.md</code> is what an agent reads before it writes anything; the skill is what it thinks in; the MCP server is what it asks when the first two are not enough. An agent with a shell and only the skill can do the whole job — the MCP server removes the greps, not the need to think.</p>
 <h2 id="1-agents-md-which-the-scaffold-writes">1. <code>AGENTS.md</code>, which the scaffold writes<a class="h-anchor" href="#1-agents-md-which-the-scaffold-writes" aria-label="Link to this section">#</a></h2>
-<p>Every <code>webc new</code> writes one into the app, next to <code>webc.json</code>. Eight lines, and each one is a mistake an agent makes by default:</p>
+<p>Every <code>webc new</code> writes one into the app, next to <code>webc.json</code>. Each line is a mistake an agent makes by default, and the form the framework refuses to let it write:</p>
 <div class="code" data-lang="markdown"><div class="code__bar"><span class="code__lang">markdown</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-markdown"># Working in a WebC app
 
 C23, one model declaration for the server and the browser. Verify with
@@ -186,7 +186,16 @@ every change — a failed build comes back in WebC's words, not the compiler's.
   Never write a JSON body, a form parser or a SQL statement by hand.
 - No arena, no allocator in app code: `fmt()` builds into the current scope,
   `persist()` is the one escape hatch for a value that outlives it.
-- Add a column as a file in `migrations/`; the server applies it at boot.
+- Add a column as a file in `migrations/`; the server applies it at boot, and
+  `webc check` compares the models with the tables you will actually have.
+- A form control's state is a DOM *property*, not an attribute: `checked(on)`,
+  `indeterminate(on)`, and `attr_b(&quot;selected&quot;, on)` for a boolean attribute.
+  `attr(&quot;checked&quot;, &quot;checked&quot;)` writes an attribute the browser ignores.
+- Children are matched by **position**: give each `if` branch its own element, or
+  key the list with `for_each(x, vec, key)` — a placeholder that turns into
+  content otherwise keeps the placeholder's node and renders empty.
+- A `js()` call from an action runs *before* that action's render; use
+  `after_patch()` when the DOM write has to land after it.
 - Authored HTML that is not interpolated is a file under `partials/`, included by
   `partial(&quot;name&quot;)` — head chrome is a file edit, not a C string of escaped quotes, and
   `webc check` verifies every name has its file.
@@ -221,6 +230,7 @@ webc docs auth         # print one, without opening a pager</code></pre></div>
 <p><code>SKILL.md</code> carries the part that cannot be generated — what to do. The five ideas that make the rest of the framework a consequence rather than a list of rules:</p>
 <ol><li>a string belongs to a scope — the framework installs the arena, an app writes <code>fmt()</code> or<p><code>persist()</code>;</p></li><li>a response is a value — a handler returns one, which is why tests need no socket;</li><li>a render follows an action — one view, both targets, one context type;</li><li>the halves are enforced by the compiler — <code>server</code> / <code>shared</code> / <code>client</code> are file sets, and a<p>name that is not declared in your half is not available;</p></li><li>a model is the schema — struct, descriptor, validation, JSON, form and SQL column types from one<p>tuple.</p></li></ol>
 <p>Then the loop, the shape of a project, five recipes (add a field, add a page, add an endpoint, read a request, make a button act), the rules that bite, and a routing table: which leaf to read for which task.</p>
+<p><strong>&quot;The five silent failures&quot; is the section that earns the most.</strong> They are the mistakes that compile, run, and render something almost right: a child of a different shape patched in place, a form control's state written as an attribute, a <code>js()</code> call from an action landing before that action's render, a <code>js_str()</code> read as a C string, a <code>classes()</code> vararg that stops at a <code>NULL</code>. No compiler and no gate can name those — the symptom is hundreds of lines away — so the skill names them and points at the one line in a dev build that does (the patch-shape report).</p>
 <h3 id="why-the-leaves-are-generated">Why the leaves are generated<a class="h-anchor" href="#why-the-leaves-are-generated" aria-label="Link to this section">#</a></h3>
 <p>A hand-written skill teaches whatever was true the day it was written. This framework retires spellings — <code>webc lint --rules</code> is the table — and a skill still teaching a retired call is a language nobody can compile, delivered with confidence.</p>
 <p>So <code>tools/gen_skill.py</code> builds the fourteen leaves from pages that are already maintained: <code>website/src/content/guides/*.md</code>, anchored sections of <code>docs/reference.md</code>, and <code>webc lint --rules</code> for the traps table. Each leaf opens with a line-number index, so a reader loads a span rather than a file. <code>make skill</code> regenerates; <code>make skill-check</code> is the gate, and it fails on three things:</p>

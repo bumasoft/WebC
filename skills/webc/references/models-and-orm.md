@@ -6,9 +6,9 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/models.md`
-- line 326: guide `website/src/content/guides/orm.md`
-- line 766: `docs/reference.md` — 4. Models
-- line 984: `docs/reference.md` — 9. Database
+- line 340: guide `website/src/content/guides/orm.md`
+- line 780: `docs/reference.md` — 4. Models
+- line 998: `docs/reference.md` — 9. Database
 
 ---
 
@@ -177,9 +177,23 @@ webc migrate diff              # what the models say the tables are missing, as 
 webc migrate diff --write      # … written as migrations/0004_<name>.sql, not applied
 ```
 
-The server applies pending migrations at boot. `webc check` compares the models against the migrated
-schema and names a column that has drifted, which is the failure that otherwise shows up as a 500 in
-production. `webc migrate diff` is that comparison as statements: an `alter table … add column`, a
+The server applies pending migrations at boot. `webc check` compares the models against the schema
+the app will **actually** have — its own database, opened read-only, or `migrations/*.sql` replayed
+into a scratch one when there is no database yet — and fails on a model with no table or a field with
+no column, naming the command that fixes it:
+
+```
+  schema drift: off — models compared with migrations/ (no database yet)
+  schema         book_rows: no such table — run `webc migrate diff --write`
+  schema         trades: missing column `stop_source` — run `webc migrate diff --write`
+  schema         trades: column `legacy_note` is in the database and not in the model (a note)
+```
+
+A column the database has and the model does not is a note, not a failure. The check never applies a
+migration — `webc migrate` is the command that does — and if the database is deliberately ahead of
+the models, `"allow_schema_drift": true` in `webc.json` keeps the lines and passes the gate. The
+first line always says which comparison was made (`off` or `allowed`), so "the schema is fine" is
+never a guess. `webc migrate diff` is that comparison as statements: an `alter table … add column`, a
 `create table`, the `references` a `.null` field declares, the default a `not null` needs. It is
 **additive on purpose** — it never drops or narrows, because sqlite cannot drop a constraint without
 copying the table and a tool that guesses at a data migration loses rows — and what it cannot infer

@@ -6,8 +6,8 @@ generated and never edited.
 
 ## What is in this file
 - line 8: guide `website/src/content/guides/http.md`
-- line 266: `docs/reference.md` — 7. HTTP
-- line 697: `docs/reference.md` — 8. Middleware
+- line 274: `docs/reference.md` — 7. HTTP
+- line 705: `docs/reference.md` — 8. Middleware
 
 ---
 
@@ -65,7 +65,7 @@ runs where. It is the fastest way to answer "why is my 404 not a 405".
 | `path_i64("id")`, `query_i64("amount", 0)` | `i64` | parsed, or the default |
 | `req_query_bool("all", false)` | `bool` | |
 | `query("name")` | `str` | the raw bytes, for a value that may be binary |
-| `header("accept")`, `cookie("session")` | `str` | |
+| `header("accept")`, `cookie("session")` | `str` | a slice of the request, not a C string — `cookie_text`/`query_text` are the `Text` doors |
 | `req->body`, `req->peer`, `req->request_id`, `req->arena` | | the rest of the request |
 
 ## Answering it
@@ -170,6 +170,10 @@ A handler may return `Response` or raise: `fail(status, fmt, …)` is a router-l
 `tryv` propagate a `WErr` with `errdefer` cleaning up on the way out. A panic that reaches the
 boundary is a 500 and a log line — the connection is not lost and the process is not dead.
 
+`fail()` is `[[noreturn]]`, so the early exit every other framework teaches compiles on every path:
+`return fail(404, …)` in a function that returns a `Response` is a `Response` on that branch, and the
+alternative (`fail(…); return res_error(…)`) is a line that drifts from the one above it.
+
 ```c
 // src/server.c — three ways a handler says "no"
 #include <webc/server.h>
@@ -257,8 +261,12 @@ the request's context, so a query in flight is cancelled at the server rather th
 - **A 500 that names the request** — `internal error — GET /a/x (route /a/:slug, id …)` in the
   body, the log line and the crash report, so a report is a route away from being fixed.
 - **Byte ranges** — `res_file` answers 206 for a media element, so a `<video>` seeks.
-- **SSE and websockets** — `res_sse` and `res_upgrade`, in-process; see
+- **SSE and websockets** — `res_sse` and `res_upgrade`, in-process, both sides written for you
+  (`ws_recv` reads a websocket message: masked frames, the fin bit, control frames, fragmented
+  messages reassembled, bounded at 1 MiB, refusing before it allocates); see
   [Real-time](../guides/live.html).
+- **A stream write that cannot land ends the stream** — two seconds per frame
+  (`WEBC_STREAM_WRITE_MS`), so an abandoned tab costs a subscriber and not a worker.
 - **Metrics and `/metrics`** — request counts, latency histograms, and the pool and scheduler
   gauges, without an exporter.
 
