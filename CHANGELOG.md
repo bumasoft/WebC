@@ -58,6 +58,29 @@ version may change the surface, and `api.txt` is the diff to read when it does.
   framework's own `refs.c` warns through `log.c` when a relation is read without a prefetch, so
   this is the app that makes that path real.
 
+- **The DX round-4 additions** (a fourth spec, this one against a 6k-line port that speaks
+  TLS to a broker and keeps a 250 ms engine loop in a background task). The names an app
+  reaches for: `VEC_FOREACH`/`VEC_FOREACH_I` (a `Vec` is a value, so every accessor takes its
+  address — the hand-written loop read through a pointer nobody set, and the loop macro now
+  binds both names where they live), `task_arena()`/`task_arena_reset()` (a task body already
+  runs in an arena; the reset is the line that makes a loop step its scope, instead of the
+  arena growing with the uptime), `WRing` (`wring_init/push/pop/free/len/dropped` — a bounded
+  queue of fixed slots that counts what it drops and prints the first drop once, because the
+  hand-written ring in the port lost nine frames and said nothing) and `declare_action(x)`
+  (the action's half of `declare_view`; `ACTION(x)` stays as the alias).
+- **`webc check` opens by naming the framework it compiled against** — `framework 0.1.0 at
+  <prefix> (installed|beside the binary)` — and a project can pin it: `"webc": "0.1.0"` in
+  `webc.json` is exact, `">=0.1.0"` a floor, and an unsatisfied pin fails with the three ways
+  to fix it. `webc which <name>` answers the other half: which header declares a symbol, and
+  which tree that header is in. A checkout and an install differing is invisible from an app,
+  and every symptom of it looks like a bug in the app.
+- **`WebC.diagnostics()` carries `seeded`** — whether the seed document ever reached the
+  module. An empty first render looks identical whether the seed was never sent, arrived
+  empty, or arrived and failed to parse; this is the field that separates them.
+- **`webc dev` says what survives a rebuild**: a server restart keeps the tab, its DOM, its
+  signals and its scroll and reconnects the streams; a client edit swaps the module under the
+  page; a `webc.json` edit is the one that reloads the page.
+
 ### Changed
 
 - **A hooked `click` no longer cancels the browser's default on a native control** (D15).
@@ -70,9 +93,36 @@ version may change the surface, and `api.txt` is the diff to read when it does.
 - **`fail()` is `[[noreturn]]`**, so `return fail(404, "not_found", "…")` is the early exit
   every other framework teaches and still compiles on every path.
 
+- **`webc check` reports a second `mount()` on the same selector as what it is** — a view
+  runs once per action and once per deliverable frame, so `mount()` belongs in `client_main`,
+  once — and names the selector, instead of blaming `WC_MAX_VIEWS`. It warns and still mounts,
+  so an app that really does re-mount keeps the behaviour it had.
+- **The hydration contract is stated where a reader looks for it**: `hydrate: true` adopts the
+  server's nodes, a `raw()`/`markup()` subtree is adopted whole and never diffed, and the seed
+  document arrives with or without hydration. The three sentences were true before and
+  unstated, which is how a careful reader concluded the opposite and turned hydration off.
+- **One table for where a value lives** — `state` (the app's own), a ctx field (the client
+  half's own), a frame callback's write (a signal, never a ctx field: it draws nothing), and a
+  value the server owns (the seed document).
+
 ### Fixed
 
-- **`ASSERT_REDIRECT` evaluated its argument twice** (W1). The documented inline form
+- **`webc check --wiring` segfaulted on Linux** (found by this round's own gate, on the machine
+  that ran it). `findingf()` took a single argument, and the finding that names a bind with no
+  view passed two names to it: the second `%s` read whatever was in the register. On macOS
+  that happened to be a pointer-shaped leftover, so the note printed the name twice and
+  nobody noticed; on glibc it was a SIGSEGV, and the whole check died after printing its stage
+  name. `findingf()` is variadic now with `__attribute__((format(printf, 6, 7)))`, so the
+  compiler counts the conversions at every call site.
+- **A project's `cflags`/`ldflags` reach its tests.** `webc test` compiled against its own flag
+  list, so a project that needs `-D`/`-I`/`-l` for a shared library could not have a test that
+  includes one of its own headers — `webc: could not compile ./src/link.c for the tests`, with
+  nothing saying why. The test compile and the suite link now append the project's own flags,
+  the object cache keys on them, and a failed test build prints the flags it applied.
+- **`src/re.c` is formatted** — it was the one source outside the fmt baseline that
+  `clang-format` disagreed with, so the formatting ratchet had been red since it landed.
+
+ (W1). The documented inline form
   `ASSERT_REDIRECT(tc_post_form_at(c, "/notes", Note, &n), "/notes")` ran the POST twice —
   the macro read `(res_)` once for the status and again for the `Location`. The response is
   now stored in a local before it is read. The same audit found and fixed the shape in

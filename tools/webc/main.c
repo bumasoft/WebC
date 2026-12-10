@@ -30,6 +30,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <sqlite3.h> // the schema gate's read-only look at the app's own tables (spec 3.24)
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -194,9 +195,10 @@ typedef struct Config {
   bool dev;
   char cflags[512];
   char ldflags[512];
-  // `webc`: the framework version this project was written against ("0.1.0" or
-  // ">=0.1.0"). A checkout and an install differ, and the compile error that difference
-  // produces names a symbol, never the tree — this is the line that names the tree.
+  // `webc`: the framework version this project was written against — an exact number, or a
+  // floor written with a leading `>=`. A checkout and an install differ, and the compile
+  // error that difference produces names a symbol, never the tree — this is the line that
+  // names the tree.
   char webc[64];
   // The three file sets: a project that names them is split into a shared
   // middle, a server half and a client half, and `webc build` links each target
@@ -5773,10 +5775,21 @@ typedef struct Findings {
 
 static void finding(Findings *fs, bool error, const char *file, i32 line, const char *what,
                     const char *fix);
+// Variadic, with the format attribute, because these format strings carry two names as often
+// as one: `bind to a name no view declares` names the name *and* the `// webc:hook` spelling
+// that fixes it. With a fixed one-argument call the second `%s` read whatever was in the
+// register — on macOS a pointer-shaped leftover, so the note printed the name twice; on glibc
+// a SIGSEGV that took the whole check down after its stage name. `format(printf, …)` is what
+// makes the compiler count the conversions at every call site instead of the reader.
 static void findingf(Findings *fs, bool error, const char *file, i32 line, const char *what,
-                     const char *fix_fmt, const char *arg) {
+                     const char *fix_fmt, ...) __attribute__((format(printf, 6, 7)));
+static void findingf(Findings *fs, bool error, const char *file, i32 line, const char *what,
+                     const char *fix_fmt, ...) {
   char fix[256];
-  snprintf(fix, sizeof fix, fix_fmt, arg ? arg : "?");
+  va_list ap;
+  va_start(ap, fix_fmt);
+  vsnprintf(fix, sizeof fix, fix_fmt, ap);
+  va_end(ap);
   finding(fs, error, file, line, what, fix);
 }
 
@@ -7065,7 +7078,7 @@ static int consistency(const char *src, bool verbose, const Config *cfg, bool st
       findingf(&fs, true, "src", 0, "bind to a name no view declares — the control cannot fire",
                "named(\"%s\") in a view — as a literal, or declared with // webc:hook %s — or "
                "the spelling drifted",
-               g_wire.bound.v[i]);
+               g_wire.bound.v[i], g_wire.bound.v[i]);
     }
   if (g_wire.hook_declared) g_wire.dynamic.n = 0; // declared by hand: nothing left to note
   for (i32 i = 0; i < g_wire.dynamic.n; i++) {
@@ -7541,8 +7554,8 @@ static const char *framework_origin(void) {
   return "beside the binary";
 }
 
-// "0.1.0" is exact, ">=0.1.0" is a floor, and a component left off is zero: "0.2" means
-// 0.2.0, which is what everyone means by it. Anything else is a typo and says so.
+// A bare version is exact, a leading `>=` is a floor, and a component left off is zero:
+// `0.2` means 0.2.0, which is what everyone means by it. Anything else is a typo and says so.
 static bool version_compare(const char *a, const char *b, int *out) {
   int av[3] = {0, 0, 0}, bv[3] = {0, 0, 0};
   if (sscanf(a, "%d.%d.%d", &av[0], &av[1], &av[2]) < 1) return false;

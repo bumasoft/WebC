@@ -18,43 +18,45 @@
 
 // The last compile failure, for re_error(). A message is a string literal, so it
 // outlives the call; the empty one is what a success leaves behind.
-static str g_re_error = { "", 0 };
+static str g_re_error = {"", 0};
 
-str re_error(void) { return g_re_error; }
+str re_error(void) {
+  return g_re_error;
+}
 
 enum {
-  RE_CHAR,   // one literal byte
-  RE_ANY,    // .
-  RE_CLASS,  // [a-z], with ranges and an optional negation
-  RE_GROUP,  // ( ... ) and (?: ... ) — alt is the branch tree inside
-  RE_START,  // ^
-  RE_END,    // $
-  RE_BOUND,  // \b
-  RE_STAR,   // atom*
-  RE_PLUS,   // atom+
-  RE_QUEST,  // atom?
-  RE_ALT,    // a|b|c — kids are the branches, each a RE_SEQ
-  RE_SEQ,    // a run of terms, matched left to right
+  RE_CHAR,  // one literal byte
+  RE_ANY,   // .
+  RE_CLASS, // [a-z], with ranges and an optional negation
+  RE_GROUP, // ( ... ) and (?: ... ) — alt is the branch tree inside
+  RE_START, // ^
+  RE_END,   // $
+  RE_BOUND, // \b
+  RE_STAR,  // atom*
+  RE_PLUS,  // atom+
+  RE_QUEST, // atom?
+  RE_ALT,   // a|b|c — kids are the branches, each a RE_SEQ
+  RE_SEQ,   // a run of terms, matched left to right
 };
 
 typedef struct RENode RENode;
 
 typedef struct RENode {
   int type;
-  unsigned char c;  // RE_CHAR
-  bool negate;      // RE_CLASS
+  unsigned char c; // RE_CHAR
+  bool negate;     // RE_CLASS
   struct {
     unsigned char lo, hi;
-  } *ranges;  // RE_CLASS
+  } *ranges; // RE_CLASS
   int nranges;
-  RENode *alt;   // RE_GROUP
-  RENode *atom;  // RE_STAR / RE_PLUS / RE_QUEST
+  RENode *alt;  // RE_GROUP
+  RENode *atom; // RE_STAR / RE_PLUS / RE_QUEST
   RENode **kids;
   int nkids;
 } RENode;
 
 struct WRegex {
-  RENode *top;  // the whole pattern, an RE_ALT (or a single RE_SEQ)
+  RENode *top; // the whole pattern, an RE_ALT (or a single RE_SEQ)
   str pattern;
 };
 
@@ -124,31 +126,41 @@ static RENode *p_atom(Parser *ps);
 // flip the class, so there is one table.
 static int shorthand_ranges(char e, unsigned char *lo, unsigned char *hi) {
   switch (e) {
-    case 'd':
-      lo[0] = '0';
-      hi[0] = '9';
-      return 1;
-    case 'w':
-      lo[0] = 'A'; hi[0] = 'Z';
-      lo[1] = 'a'; hi[1] = 'z';
-      lo[2] = '0'; hi[2] = '9';
-      lo[3] = '_'; hi[3] = '_';
-      return 4;
-    case 's':
-      lo[0] = ' ';  hi[0] = ' ';
-      lo[1] = '\t'; hi[1] = '\t';
-      lo[2] = '\n'; hi[2] = '\n';
-      lo[3] = '\r'; hi[3] = '\r';
-      lo[4] = '\f'; hi[4] = '\f';
-      lo[5] = '\v'; hi[5] = '\v';
-      return 6;
-    default:
-      return 0;
+  case 'd':
+    lo[0] = '0';
+    hi[0] = '9';
+    return 1;
+  case 'w':
+    lo[0] = 'A';
+    hi[0] = 'Z';
+    lo[1] = 'a';
+    hi[1] = 'z';
+    lo[2] = '0';
+    hi[2] = '9';
+    lo[3] = '_';
+    hi[3] = '_';
+    return 4;
+  case 's':
+    lo[0] = ' ';
+    hi[0] = ' ';
+    lo[1] = '\t';
+    hi[1] = '\t';
+    lo[2] = '\n';
+    hi[2] = '\n';
+    lo[3] = '\r';
+    hi[3] = '\r';
+    lo[4] = '\f';
+    hi[4] = '\f';
+    lo[5] = '\v';
+    hi[5] = '\v';
+    return 6;
+  default:
+    return 0;
   }
 }
 
-static RENode *class_from_ranges(Parser *ps, const unsigned char *lo,
-                                 const unsigned char *hi, int nr, bool negate) {
+static RENode *class_from_ranges(Parser *ps, const unsigned char *lo, const unsigned char *hi,
+                                 int nr, bool negate) {
   RENode *cls = node(ps->a, RE_CLASS);
   cls->negate = negate;
   cls->nranges = nr;
@@ -163,7 +175,7 @@ static RENode *class_from_ranges(Parser *ps, const unsigned char *lo,
 }
 
 static RENode *p_escape(Parser *ps) {
-  ps->i++;  // the backslash
+  ps->i++; // the backslash
   if (ps->i >= ps->n) {
     fail(ps, "a pattern cannot end with a backslash");
     return nullptr;
@@ -171,32 +183,44 @@ static RENode *p_escape(Parser *ps) {
   unsigned char c = ps->p[ps->i];
   ps->i++;
   switch (c) {
-    case 'b':
-      return node(ps->a, RE_BOUND);
-    case 'd': case 'D': case 'w': case 'W': case 's': case 'S': {
-      unsigned char lo[6], hi[6];
-      bool neg = (c == 'D' || c == 'W' || c == 'S');
-      char base = (char)(neg ? c + 32 : c);  // 'D' -> 'd'; the positive form shares the table
-      int nr = shorthand_ranges(base, lo, hi);
-      return class_from_ranges(ps, lo, hi, nr, neg);
+  case 'b':
+    return node(ps->a, RE_BOUND);
+  case 'd':
+  case 'D':
+  case 'w':
+  case 'W':
+  case 's':
+  case 'S': {
+    unsigned char lo[6], hi[6];
+    bool neg = (c == 'D' || c == 'W' || c == 'S');
+    char base = (char)(neg ? c + 32 : c); // 'D' -> 'd'; the positive form shares the table
+    int nr = shorthand_ranges(base, lo, hi);
+    return class_from_ranges(ps, lo, hi, nr, neg);
+  }
+  case '1':
+  case '2':
+  case '3':
+  case '4':
+  case '5':
+  case '6':
+  case '7':
+  case '8':
+  case '9':
+    fail(ps, "backreferences are not supported — match the same text twice by "
+             "naming it once, or split the pattern");
+    return nullptr;
+  default:
+    // A metacharacter escaped to a literal (\.), or any other character.
+    {
+      RENode *n = node(ps->a, RE_CHAR);
+      n->c = c;
+      return n;
     }
-    case '1': case '2': case '3': case '4': case '5':
-    case '6': case '7': case '8': case '9':
-      fail(ps, "backreferences are not supported — match the same text twice by "
-               "naming it once, or split the pattern");
-      return nullptr;
-    default:
-      // A metacharacter escaped to a literal (\.), or any other character.
-      {
-        RENode *n = node(ps->a, RE_CHAR);
-        n->c = c;
-        return n;
-      }
   }
 }
 
 static RENode *p_class(Parser *ps) {
-  ps->i++;  // '['
+  ps->i++; // '['
   bool negate = false;
   if (ps->i < ps->n && ps->p[ps->i] == '^') {
     negate = true;
@@ -217,11 +241,11 @@ static RENode *p_class(Parser *ps) {
     bool shorthand = false;
     if (c == '\\') {
       ps->i++;
-      if (ps->i >= ps->n) break;  // unterminated, caught below
+      if (ps->i >= ps->n) break; // unterminated, caught below
       unsigned char e = ps->p[ps->i];
       ps->i++;
       if (e == 'd' || e == 'w' || e == 's') {
-        if (nr + 6 > 256) {  // 's' is the widest shorthand; leave room before writing
+        if (nr + 6 > 256) { // 's' is the widest shorthand; leave room before writing
           fail(ps, "a character class is too complex");
           return nullptr;
         }
@@ -245,7 +269,7 @@ static RENode *p_class(Parser *ps) {
     }
     // A range, when a '-' follows and does not close the class.
     if (ps->i + 1 < ps->n && ps->p[ps->i] == '-' && ps->p[ps->i + 1] != ']') {
-      ps->i++;  // '-'
+      ps->i++; // '-'
       unsigned char high;
       if (ps->p[ps->i] == '\\') {
         ps->i++;
@@ -277,9 +301,9 @@ static RENode *p_class(Parser *ps) {
 }
 
 static RENode *p_group(Parser *ps) {
-  ps->i++;  // '('
+  ps->i++; // '('
   if (ps->i < ps->n && ps->p[ps->i] == '?') {
-    ps->i++;  // '?'
+    ps->i++; // '?'
     if (ps->i >= ps->n) {
       fail(ps, "a group is missing its )");
       return nullptr;
@@ -301,7 +325,7 @@ static RENode *p_group(Parser *ps) {
       return nullptr;
     }
     if (c == ':') {
-      ps->i++;  // a non-capturing group; the matcher keeps no captures, so it is a group
+      ps->i++; // a non-capturing group; the matcher keeps no captures, so it is a group
     } else {
       fail(ps, "this group extension is not supported — only (?: is");
       return nullptr;
@@ -313,7 +337,7 @@ static RENode *p_group(Parser *ps) {
     fail(ps, "a group is missing its )");
     return nullptr;
   }
-  ps->i++;  // ')'
+  ps->i++; // ')'
   RENode *g = node(ps->a, RE_GROUP);
   g->alt = alt;
   return g;
@@ -326,35 +350,37 @@ static RENode *p_atom(Parser *ps) {
   }
   unsigned char c = ps->p[ps->i];
   switch (c) {
-    case '.':
-      ps->i++;
-      return node(ps->a, RE_ANY);
-    case '^':
-      ps->i++;
-      return node(ps->a, RE_START);
-    case '$':
-      ps->i++;
-      return node(ps->a, RE_END);
-    case '*': case '+': case '?':
-      fail(ps, "a quantifier (*, +, ?) must follow something to repeat — lazy "
-               "quantifiers like *? are not supported");
-      return nullptr;
-    case '[':
-      return p_class(ps);
-    case '(':
-      return p_group(ps);
-    case '\\':
-      return p_escape(ps);
-    case ')':
-      fail(ps, "an unmatched )");
-      return nullptr;
-    default:
-      ps->i++;
-      {
-        RENode *n = node(ps->a, RE_CHAR);
-        n->c = c;
-        return n;
-      }
+  case '.':
+    ps->i++;
+    return node(ps->a, RE_ANY);
+  case '^':
+    ps->i++;
+    return node(ps->a, RE_START);
+  case '$':
+    ps->i++;
+    return node(ps->a, RE_END);
+  case '*':
+  case '+':
+  case '?':
+    fail(ps, "a quantifier (*, +, ?) must follow something to repeat — lazy "
+             "quantifiers like *? are not supported");
+    return nullptr;
+  case '[':
+    return p_class(ps);
+  case '(':
+    return p_group(ps);
+  case '\\':
+    return p_escape(ps);
+  case ')':
+    fail(ps, "an unmatched )");
+    return nullptr;
+  default:
+    ps->i++;
+    {
+      RENode *n = node(ps->a, RE_CHAR);
+      n->c = c;
+      return n;
+    }
   }
 }
 
@@ -399,7 +425,7 @@ static RENode *p_alt(Parser *ps) {
     }
     break;
   }
-  if (k.n == 1) return k.items[0];  // no alternation: the one branch is the whole thing
+  if (k.n == 1) return k.items[0]; // no alternation: the one branch is the whole thing
   return kids_seal(&k, RE_ALT);
 }
 // ---------------------------------------------------------------------------
@@ -421,8 +447,7 @@ static bool class_hit(const RENode *cls, unsigned char c) {
 }
 
 static bool is_word_byte(unsigned char c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-         (c >= '0' && c <= '9') || c == '_';
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 
 static bool word_boundary_at(str s, size_t pos) {
@@ -433,59 +458,59 @@ static bool word_boundary_at(str s, size_t pos) {
 
 static bool m_atom(const RENode *n, str s, size_t tpos, size_t *end);
 static bool m_seq(const RENode *seq, int ci, str s, size_t tpos, size_t *end);
-static bool m_star_rec(const RENode *atom, const RENode *seq, int ci, str s,
-                       size_t tpos, size_t *end);
+static bool m_star_rec(const RENode *atom, const RENode *seq, int ci, str s, size_t tpos,
+                       size_t *end);
 static bool m_alt(const RENode *alt, str s, size_t tpos, size_t *end);
 
 // One atom, not a quantifier. A group tries its branches and keeps the first that
 // matches — so a quantified group commits to one branch length, the documented limit.
 static bool m_atom(const RENode *n, str s, size_t tpos, size_t *end) {
   switch (n->type) {
-    case RE_CHAR:
-      if (tpos < s.n && (unsigned char)s.p[tpos] == n->c) {
-        *end = tpos + 1;
-        return true;
-      }
-      return false;
-    case RE_ANY:
-      if (tpos < s.n) {
-        *end = tpos + 1;
-        return true;
-      }
-      return false;
-    case RE_CLASS:
-      if (tpos < s.n && class_hit(n, (unsigned char)s.p[tpos])) {
-        *end = tpos + 1;
-        return true;
-      }
-      return false;
-    case RE_START:
-      if (tpos == 0) {
-        *end = tpos;
-        return true;
-      }
-      return false;
-    case RE_END:
-      if (tpos == s.n) {
-        *end = tpos;
-        return true;
-      }
-      return false;
-    case RE_BOUND:
-      if (word_boundary_at(s, tpos)) {
-        *end = tpos;
-        return true;
-      }
-      return false;
-    case RE_GROUP: {
-      const RENode *alt = n->alt;
-      if (alt->type == RE_SEQ) return m_seq(alt, 0, s, tpos, end);
-      for (int b = 0; b < alt->nkids; b++)
-        if (m_seq(alt->kids[b], 0, s, tpos, end)) return true;
-      return false;
+  case RE_CHAR:
+    if (tpos < s.n && (unsigned char)s.p[tpos] == n->c) {
+      *end = tpos + 1;
+      return true;
     }
-    default:
-      return false;
+    return false;
+  case RE_ANY:
+    if (tpos < s.n) {
+      *end = tpos + 1;
+      return true;
+    }
+    return false;
+  case RE_CLASS:
+    if (tpos < s.n && class_hit(n, (unsigned char)s.p[tpos])) {
+      *end = tpos + 1;
+      return true;
+    }
+    return false;
+  case RE_START:
+    if (tpos == 0) {
+      *end = tpos;
+      return true;
+    }
+    return false;
+  case RE_END:
+    if (tpos == s.n) {
+      *end = tpos;
+      return true;
+    }
+    return false;
+  case RE_BOUND:
+    if (word_boundary_at(s, tpos)) {
+      *end = tpos;
+      return true;
+    }
+    return false;
+  case RE_GROUP: {
+    const RENode *alt = n->alt;
+    if (alt->type == RE_SEQ) return m_seq(alt, 0, s, tpos, end);
+    for (int b = 0; b < alt->nkids; b++)
+      if (m_seq(alt->kids[b], 0, s, tpos, end)) return true;
+    return false;
+  }
+  default:
+    return false;
   }
 }
 
@@ -498,57 +523,54 @@ static bool m_seq(const RENode *seq, int ci, str s, size_t tpos, size_t *end) {
   }
   const RENode *it = seq->kids[ci];
   switch (it->type) {
-    case RE_CHAR:
-      return tpos < s.n && (unsigned char)s.p[tpos] == it->c &&
-             m_seq(seq, ci + 1, s, tpos + 1, end);
-    case RE_ANY:
-      return tpos < s.n && m_seq(seq, ci + 1, s, tpos + 1, end);
-    case RE_CLASS:
-      return tpos < s.n && class_hit(it, (unsigned char)s.p[tpos]) &&
-             m_seq(seq, ci + 1, s, tpos + 1, end);
-    case RE_START:
-      return tpos == 0 && m_seq(seq, ci + 1, s, tpos, end);
-    case RE_END:
-      return tpos == s.n && m_seq(seq, ci + 1, s, tpos, end);
-    case RE_BOUND:
-      return word_boundary_at(s, tpos) && m_seq(seq, ci + 1, s, tpos, end);
-    case RE_GROUP: {
-      const RENode *alt = it->alt;
-      if (alt->type == RE_SEQ) {
-        size_t e;
-        return m_seq(alt, 0, s, tpos, &e) && m_seq(seq, ci + 1, s, e, end);
-      }
-      for (int b = 0; b < alt->nkids; b++) {
-        size_t e;
-        if (m_seq(alt->kids[b], 0, s, tpos, &e) && m_seq(seq, ci + 1, s, e, end))
-          return true;
-      }
-      return false;
-    }
-    case RE_QUEST: {
+  case RE_CHAR:
+    return tpos < s.n && (unsigned char)s.p[tpos] == it->c && m_seq(seq, ci + 1, s, tpos + 1, end);
+  case RE_ANY:
+    return tpos < s.n && m_seq(seq, ci + 1, s, tpos + 1, end);
+  case RE_CLASS:
+    return tpos < s.n && class_hit(it, (unsigned char)s.p[tpos]) &&
+           m_seq(seq, ci + 1, s, tpos + 1, end);
+  case RE_START:
+    return tpos == 0 && m_seq(seq, ci + 1, s, tpos, end);
+  case RE_END:
+    return tpos == s.n && m_seq(seq, ci + 1, s, tpos, end);
+  case RE_BOUND:
+    return word_boundary_at(s, tpos) && m_seq(seq, ci + 1, s, tpos, end);
+  case RE_GROUP: {
+    const RENode *alt = it->alt;
+    if (alt->type == RE_SEQ) {
       size_t e;
-      if (m_atom(it->atom, s, tpos, &e) && m_seq(seq, ci + 1, s, e, end))
-        return true;
-      return m_seq(seq, ci + 1, s, tpos, end);
+      return m_seq(alt, 0, s, tpos, &e) && m_seq(seq, ci + 1, s, e, end);
     }
-    case RE_STAR:
-      return m_star_rec(it->atom, seq, ci + 1, s, tpos, end);
-    case RE_PLUS: {
+    for (int b = 0; b < alt->nkids; b++) {
       size_t e;
-      if (m_atom(it->atom, s, tpos, &e) && e > tpos)
-        return m_star_rec(it->atom, seq, ci + 1, s, e, end);
-      return false;
+      if (m_seq(alt->kids[b], 0, s, tpos, &e) && m_seq(seq, ci + 1, s, e, end)) return true;
     }
-    default:
-      return false;
+    return false;
+  }
+  case RE_QUEST: {
+    size_t e;
+    if (m_atom(it->atom, s, tpos, &e) && m_seq(seq, ci + 1, s, e, end)) return true;
+    return m_seq(seq, ci + 1, s, tpos, end);
+  }
+  case RE_STAR:
+    return m_star_rec(it->atom, seq, ci + 1, s, tpos, end);
+  case RE_PLUS: {
+    size_t e;
+    if (m_atom(it->atom, s, tpos, &e) && e > tpos)
+      return m_star_rec(it->atom, seq, ci + 1, s, e, end);
+    return false;
+  }
+  default:
+    return false;
   }
 }
 
 // Greedy zero-or-more. Consume as much as the atom allows, then try the continuation;
 // when that fails, give one atom back and try again. An atom that matches empty stops
 // the run, so `(a?)*` cannot spin.
-static bool m_star_rec(const RENode *atom, const RENode *seq, int ci, str s,
-                       size_t tpos, size_t *end) {
+static bool m_star_rec(const RENode *atom, const RENode *seq, int ci, str s, size_t tpos,
+                       size_t *end) {
   size_t e;
   if (m_atom(atom, s, tpos, &e) && e > tpos)
     if (m_star_rec(atom, seq, ci, s, e, end)) return true;
@@ -573,7 +595,7 @@ const WRegex *re_compile(Arena *a, str pattern) {
     g_re_error = ps.err ? ps.why : str_lit("the pattern could not be compiled");
     return nullptr;
   }
-  if (ps.i < ps.n) {  // p_alt stopped at a ')' no group claimed
+  if (ps.i < ps.n) { // p_alt stopped at a ')' no group claimed
     g_re_error = str_lit("an unmatched )");
     return nullptr;
   }
