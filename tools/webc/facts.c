@@ -109,27 +109,53 @@ WHalf facts_half_of(const char *path, i32 fi, WFacts *F) {
 // A directory walk that keeps only the extensions a project compiles.
 typedef void (*path_fn)(void *ctx, const char *path);
 
+static int walk_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+// Entries are visited in name order, not in readdir order. readdir gives the filesystem's
+// opinion and two filesystems disagree: a tree indexed on APFS put `tests/model_test.c`
+// before `tests/db_phase0_test.c` and the same tree on ext4 put them the other way round, so
+// the language server answered a `workspace/symbol` question in a different order per
+// platform — and the replay session recorded on one machine failed on the other. Every index
+// this builds is a list of facts about files, so the order is the files', sorted once here.
 static void walk(const char *dir, i32 depth, path_fn fn, void *ctx) {
   if (depth > 8) return;
   DIR *d = opendir(dir);
   if (!d) return;
+  char **names = nullptr;
+  i32 n = 0, cap = 0;
   struct dirent *e;
   while ((e = readdir(d))) {
     if (e->d_name[0] == '.') continue;
-    char p[1024];
-    snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-    if (path_is_dir(p)) {
-      walk(p, depth + 1, fn, ctx);
-      continue;
+    if (n == cap) {
+      i32 ncap = cap ? cap * 2 : 32;
+      char **q = realloc(names, sizeof(char *) * (size_t)ncap);
+      if (!q) break;
+      names = q;
+      cap = ncap;
     }
-    size_t len = strlen(e->d_name);
-    if (len > 2) {
-      const char *ext = e->d_name + len;
-      ext -= 2;
-      if (!strcmp(ext, ".c") || !strcmp(ext, ".h")) fn(ctx, p);
-    }
+    names[n] = strdup(e->d_name);
+    if (names[n]) n++;
   }
   closedir(d);
+  qsort(names, (size_t)n, sizeof(char *), walk_name_cmp);
+  for (i32 i = 0; i < n; i++) {
+    char p[1024];
+    snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+    if (path_is_dir(p)) {
+      walk(p, depth + 1, fn, ctx);
+    } else {
+      size_t len = strlen(names[i]);
+      if (len > 2) {
+        const char *ext = names[i] + len;
+        ext -= 2;
+        if (!strcmp(ext, ".c") || !strcmp(ext, ".h")) fn(ctx, p);
+      }
+    }
+    free(names[i]);
+  }
+  free(names);
 }
 
 // ---------------------------------------------------------------- extraction
