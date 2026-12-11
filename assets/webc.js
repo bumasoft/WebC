@@ -1048,6 +1048,12 @@ const WEBC = (() => {
     if (!instance || inFlush) return;
     inFlush = true;
     try {
+      // `webc_take_cmds` hands out the buffer, it does not empty it (the batch is reset when
+      // the next callback starts). So the *same* bytes are still there on the next round:
+      // feeding them again applied one action eight times — a POST went out eight times, and
+      // a batch that created rows appended them eight times. A round only happens when the
+      // module wrote a new batch, which is what `after_patch` can produce.
+      let lastPtr = -1, lastLen = -1;
       for (let round = 0; round < 8; round++) {
         const out = instance.exports.webc_take_cmds();
         if (!out) break;
@@ -1059,6 +1065,9 @@ const WEBC = (() => {
           instance.exports.webc_after_patch();
           continue;
         }
+        if (out === lastPtr && len === lastLen) break; // nothing new since the last round
+        lastPtr = out;
+        lastLen = len;
         if (globalThis.WEBC_DEBUG) console.log('[webc] take ptr=' + out + ' len=' + len);
         feed(new TextDecoder().decode(new Uint8Array(instance.exports.memory.buffer, out, len)));
         // the DOM this batch builds is real now, so this is the earliest correct moment
