@@ -4595,11 +4595,21 @@ the headers this binary was built against.
 
 **`AGENTS.md`.** `webc new` writes one into every scaffold: `webc check` as the gate, the
 half rules (`db_*`, `req`, `path*`, `query`, `body` are server-half names), one
-`WEBC_MODEL` for struct/validation/JSON/SQL, `fmt()` and `persist()`, migrations, and
-"believe `webc lint`". The repository root has its own, for a different reader: the gates,
-the house rules (one scanner, one index, one set of diagnostics; the api ratchet; a budget
-is a gate; machine output is a contract) and the layout. Neither is generated — they are
-short on purpose, and a change to either is a change to what every agent does next.
+`WEBC_MODEL` for struct/validation/JSON/SQL, `fmt()` and `persist()`, migrations, "believe
+`webc lint`" — and **where code goes**. That last one is a folder per feature, with the
+half in the file suffix (`notes.h` and `notes.c` shared, `notes_routes.c` server,
+`notes_actions.c` client), and the two things that do not nest named so nobody tries:
+`tests/*_test.c` and `migrations/`. `partials/` *does* nest by name and mirrors the folders
+(`partial("notes/card")`), and `public/` is the web root, where a folder is a URL. It is not
+MVC, and the compiler is why: a model and a view are both `shared`, and MVC's controller is
+two halves here — a route on the server, an action in the browser — so the only axis the
+compiler leaves open is the feature, which is the axis a change follows. A set takes a file
+path at any depth (§13e), so the shape costs nothing at build time; what it buys is that a
+second feature has one obvious place to go. The repository root has its own, for a different
+reader: the gates, the house rules (one scanner, one index, one set of diagnostics; the api
+ratchet; a budget is a gate; machine output is a contract) and the layout. Neither is
+generated — they are short on purpose, and a change to either is a change to what every agent
+does next.
 
 **The skill.** `skills/webc/SKILL.md` is written by hand: the five ideas, the loop, the
 project shape, recipes, the rules that bite, and a routing table into `references/`. The

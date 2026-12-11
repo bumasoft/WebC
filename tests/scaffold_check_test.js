@@ -128,6 +128,23 @@ function hasWasi() {
         if (none.ok) fail('fullstack: webc test <nothing> exited 0');
         else if (!none.out.includes('no suite file matched --filter=zzz_no_such_suite'))
           fail('fullstack: an unmatched positional name did not say so: ' + none.out.slice(0, 300));
+
+        // `webc scaffold` writes code the app owns, from the app's own model — and it was
+        // broken on the output of `webc new` itself: the generated file re-declared the
+        // header's `Vec(Note)` (an enumerator redefinition), formatted its edit link with the
+        // deprecated `fmt()`, and spelled `WEBC_MODEL(Note)` at the start of its first line,
+        // which the reserved-name lint reads as a definition. All three cost the command the
+        // one thing it promises: a tree that passes `webc check`.
+        const admin = run(['scaffold', 'Note'], dir);
+        if (!admin.ok) fail('fullstack: webc scaffold Note failed\n' + admin.out.slice(0, 400));
+        const adminFile = path.join(dir, 'src', 'admin_note.c');
+        if (!fs.existsSync(adminFile)) fail('fullstack: webc scaffold Note wrote no src/admin_note.c');
+        else if (!fs.readFileSync(adminFile, 'utf8').includes('#include "app.h"'))
+          fail('fullstack: the scaffolded admin file does not include the header it found');
+        const afterAdmin = run(['check'], dir);
+        if (!afterAdmin.ok)
+          fail('fullstack: the app does not pass webc check after `webc scaffold Note`\n' +
+            afterAdmin.out.split('\n').filter((l) => /error|FAILED|problem/.test(l)).slice(0, 8).join('\n'));
       }
 
       // 3.26: the app's sources are compiled once, for every suite, and a source that does

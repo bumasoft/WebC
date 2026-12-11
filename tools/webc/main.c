@@ -2428,12 +2428,67 @@ static int cmd_new_tpl(const char *dir, Template tpl) {
   // whether or not its author installed a skill. Eight lines here are worth more than a
   // page of documentation nobody opens: the four mistakes below are the ones an agent
   // makes by default, and each of them costs a build to discover.
+  //
+  // The folder section is here for the same reason, and it is one step earlier than the
+  // mistakes: an agent that has just written a working feature asks "where does the second
+  // one go", and every answer it invents (a `utils.c`, a `controllers/`, one 900-line
+  // `server.c`) is a shape the app keeps for the rest of its life. It names the halves in
+  // the file suffix because the halves are the one split the compiler enforces, so the
+  // advice is checkable rather than stylistic; what the compiler does not decide is where a
+  // *feature* lives, and that is the axis a change follows.
   snprintf(p, sizeof p, "%s/AGENTS.md", root);
   write_file(
       p, "# Working in a WebC app\n\n"
          "C23, one model declaration for the server and the browser. Verify with\n"
          "`webc check` (build + tests + schema + lint); it exits non-zero. Run it after\n"
          "every change — a failed build comes back in WebC's words, not the compiler's.\n\n"
+         "## Where code goes\n\n"
+         "One folder per feature, and the file suffix names the half, so `webc.json` reads as a\n"
+         "manifest and a change stays inside one directory:\n\n"
+         "```text\n"
+         "src/server.c       boot, /health, the routes that belong to no feature      server\n"
+         "src/app.h          what more than one feature shares: the page ctx, PARTs   shared\n"
+         "src/client.c       the one client_main: mount, then each <feature>_wire()   client\n"
+         "src/notes/\n"
+         "  notes.h          WEBC_MODEL(Note), NoteCtx, declare_view(Notes)           shared\n"
+         "  notes.c          view(Notes, c) and the parts only it draws               shared\n"
+         "  notes_routes.c   GET/POST /notes, and the db_* calls they make            server\n"
+         "  notes_actions.c  action(...) and void notes_wire(void)                    client\n"
+         "src/parts/         a part more than one feature draws (a .h and a .c)       shared\n"
+         "tests/notes_test.c             flat: the runner reads tests/*_test.c, not a tree\n"
+         "migrations/0003_notes_tag.sql  flat and ordered across the app, not per feature\n"
+         "partials/notes/card.html       authored HTML; partial(\"notes/card\") finds it\n"
+         "```\n\n"
+         "Not MVC, and the compiler is the reason: a model and a view are both `shared` (neither\n"
+         "can name `db_*` or `req`), and MVC's controller is two halves here — a route on the\n"
+         "server, an action in the browser. What the compiler does not decide is where a\n"
+         "*feature* lives, and that is the axis a change follows: a field added to `notes.h`\n"
+         "moves the page, the form, the API and the row, all inside one folder. The scaffold is\n"
+         "one feature and starts flat; split when a second arrives — its model and view move\n"
+         "into their folder, and `app.h` keeps what more than one feature names. (A `web`\n"
+         "project has only the client files, a `server` project only the server ones.)\n\n"
+         "- A new `.c` compiles only when `webc.json` lists it under `server`, `shared` or\n"
+         "  `client` — at any depth, because nothing globs, and one file in two sets is\n"
+         "  refused. A project with no sets (the `server` template) scans `src/` recursively\n"
+         "  instead. Header files need no entry.\n"
+         "- `#include \"app.h\"` and `#include \"notes.h\"` resolve at any depth: `src/` and the\n"
+         "  including file's own folder are on the search path, and an object keeps its folder\n"
+         "  in its name, so two `view.c` files cannot collide.\n"
+         "- A model both halves draw lives in `<feature>/<feature>.h`; one only the server reads\n"
+         "  (an audit row, a join) stays in `_routes.c`, because `shared` bytes ship to the\n"
+         "  browser.\n"
+         "- `mount()` runs once, so there is exactly one `client_main`. Each feature's\n"
+         "  `_actions.c` exposes `void <feature>_wire(void)` holding its `bind()` calls, and\n"
+         "  `client.c` calls them; a shared view wires with `named()` + `bind()`, since\n"
+         "  `on_click()` has no server action to name.\n"
+         "- `webc scaffold Post` writes `src/admin_post.c`; `webc model from-db --write` writes\n"
+         "  `src/models.c`. Move what they wrote into a feature folder and list it — a folder\n"
+         "  is a naming choice, not a build one.\n"
+         "- Never: `utils.c` or `helpers.c` (name the job), `controllers/` (there is no such\n"
+         "  layer), `src/server/` and `src/client/` mirrors of the sets, a test in a subfolder,\n"
+         "  or a database call in `shared` — it will not compile, which is the framework's\n"
+         "  answer and not a style rule.\n\n"
+         "## The rules that bite\n\n"
          "- A `shared` source (see webc.json) reaches neither the database nor the\n"
          "  request: `db_*`, `req`, `path*`, `query`, `body` are server-half names. Put\n"
          "  them in a `server` source and pass the values in through the view's context.\n"
@@ -10054,6 +10109,74 @@ static bool scaffold_register_source(const char *path_in) {
   return true;
 }
 
+static int scaffold_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+// The file that declares `WEBC_MODEL(<name>` — the header a generated file includes, or the
+// source that owns a model with no header of its own. It searches the tree, not one
+// directory: every `webc.json` set has always taken a path at any depth (reference §13e), so
+// a model in `src/notes/notes.h` is found by `webc model from-db`, the linter and the language
+// server — and the scaffold, which read `src/` one level deep, was the tool that missed it and
+// then wrote a copy of the declaration. Entries are visited in name order so two filesystems
+// answer the same file. The result is relative to `src/`, the spelling `-I src` resolves.
+static bool scaffold_find_model_in(const char *dir, const char *model, const char *ext, char *out,
+                                   size_t cap, i32 depth) {
+  if (depth > 8) return false;
+  DIR *d = opendir(dir);
+  if (!d) return false;
+  char **names = nullptr;
+  i32 n = 0, c = 0;
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    if (e->d_name[0] == '.') continue;
+    if (n == c) {
+      i32 nc = c ? c * 2 : 32;
+      char **q = realloc(names, sizeof(char *) * (size_t)nc);
+      if (!q) break;
+      names = q;
+      c = nc;
+    }
+    names[n] = strdup(e->d_name);
+    if (names[n]) n++;
+  }
+  closedir(d);
+  qsort(names, (size_t)n, sizeof(char *), scaffold_name_cmp);
+  bool found = false;
+  for (i32 i = 0; i < n && !found; i++) {
+    char p[1024];
+    snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+    struct stat st;
+    if (stat(p, &st) != 0) continue;
+    if (S_ISDIR(st.st_mode)) {
+      found = scaffold_find_model_in(p, model, ext, out, cap, depth + 1);
+      continue;
+    }
+    size_t len = strlen(names[i]), el = strlen(ext);
+    if (len < el || strcmp(names[i] + len - el, ext) != 0) continue;
+    i64 sz = 0;
+    char *text = read_all(p, &sz);
+    if (!text) continue;
+    char needle[160];
+    snprintf(needle, sizeof needle, "WEBC_MODEL(%s", model);
+    bool hit = sz > 0 && memmem(text, (size_t)sz, needle, strlen(needle)) != nullptr;
+    free(text);
+    if (!hit) continue;
+    const char *rel = strncmp(p, "src/", 4) == 0 ? p + 4 : p;
+    snprintf(out, cap, "%s", rel);
+    found = true;
+  }
+  for (i32 i = 0; i < n; i++)
+    free(names[i]);
+  free(names);
+  return found;
+}
+
+static bool scaffold_find_model(const char *model, const char *ext, char *out, size_t cap) {
+  if (cap) out[0] = 0;
+  return scaffold_find_model_in("src", model, ext, out, cap, 0);
+}
+
 // `webc scaffold live <Model>` — the live page in one command: the SSE route that
 // seeds every tab with the whole table, the mutations that broadcast after they
 // write, and the test that proves a broadcast carries the newest document. The
@@ -10064,10 +10187,9 @@ static int scaffold_live(const char *mn, const char *tb, const char *snake, cons
   char routes_path[256], test_path[256];
   snprintf(routes_path, sizeof routes_path, "src/live_%s.c", snake);
   snprintf(test_path, sizeof test_path, "tests/live_%s_test.c", snake);
-  // the include is written from inside src/ (every compile line carries `-I src`),
-  // so the header's basename is the spelling that resolves
-  const char *slash = header && header[0] ? strrchr(header, '/') : nullptr;
-  const char *inc = slash ? slash + 1 : (header && header[0] ? header : "app.h");
+  // the include is written from inside src/ (every compile line carries `-I src`), and the
+  // header the search returns is already relative to src/ — `notes/notes.h`, not a basename
+  const char *inc = header && header[0] ? header : "app.h";
 
   Buf f;
   buf_init(&f, nullptr, 8192);
@@ -10241,27 +10363,16 @@ static int cmd_scaffold(i32 argc, char **argv) {
   }
 
   if (live) {
-    // the header WEBC_MODEL(Name) lives in, found the way the admin scaffold finds it
-    char lheader[512] = "";
-    {
-      DIR *d = opendir("src");
-      struct dirent *e;
-      while (d && (e = readdir(d))) {
-        size_t len = strlen(e->d_name);
-        if (len < 3 || strcmp(e->d_name + len - 2, ".h") != 0) continue;
-        char hp[1024];
-        snprintf(hp, sizeof hp, "src/%s", e->d_name);
-        i64 n = 0;
-        char *text = read_all(hp, &n);
-        if (!text) continue;
-        char needle[128];
-        snprintf(needle, sizeof needle, "WEBC_MODEL(%s", mn);
-        if (memmem(text, (size_t)n, needle, strlen(needle)))
-          snprintf(lheader, sizeof lheader, "%s", hp);
-        free(text);
-      }
-      if (d) closedir(d);
-    }
+    // the header WEBC_MODEL(Name) lives in — a feature folder is as ordinary as src/ itself
+    char lheader[512];
+    scaffold_find_model(mn, ".h", lheader, sizeof lheader);
+    // Both generated files include the header; a model declared in a .c cannot be reached from
+    // the test, and the file that guessed `app.h` wrote something that did not compile in the
+    // one template that has no header at all. Say the fix before writing anything.
+    if (!lheader[0])
+      die("no header under src/ declares `%s` — `scaffold live` writes two files that include\n"
+          "      it. Move its WEBC_MODEL(...) block into src/<feature>/<feature>.h and run again",
+          mn);
     i32 rc = scaffold_live(mn, tb, snake, label, lheader, force, a);
     buf_free(&dump);
     arena_destroy(a);
@@ -10272,7 +10383,7 @@ static int cmd_scaffold(i32 argc, char **argv) {
   Buf f;
   buf_init(&f, nullptr, 8192);
   buf_printf(&f,
-             "// generated by `webc scaffold %s` from WEBC_MODEL(%s); yours to edit.\n"
+             "// generated by `webc scaffold %s` from the model `%s`; yours to edit.\n"
              "//\n"
              "// A list, a form, a save and a delete — the four routes every table needs, in the\n"
              "// framework's own vocabulary: the form is drawn from the model (webc/form.h), the\n"
@@ -10281,88 +10392,80 @@ static int cmd_scaffold(i32 argc, char **argv) {
              "//\n"
              "// Nothing here is hidden: delete a route, change a column, rename a heading.\n",
              mn, mn);
-  char header[512] = "";
-  {
-    DIR *d = opendir("src");
-    struct dirent *e;
-    while (d && (e = readdir(d))) {
-      size_t len = strlen(e->d_name);
-      if (len < 3 || strcmp(e->d_name + len - 2, ".h") != 0) continue;
-      char hp[1024];
-      snprintf(hp, sizeof hp, "src/%s", e->d_name);
-      i64 n = 0;
-      char *text = read_all(hp, &n);
-      if (!text) continue;
-      char needle[128];
-      snprintf(needle, sizeof needle, "WEBC_MODEL(%s", mn);
-      if (memmem(text, (size_t)n, needle, strlen(needle)))
-        snprintf(header, sizeof header, "%s", hp);
-      free(text);
-      if (header[0]) break;
-    }
-    if (d) closedir(d);
-  }
+  char header[512];
+  scaffold_find_model(mn, ".h", header, sizeof header);
   buf_puts(&f, "\n#include <webc/server.h>\n#include <webc/form.h>\n\n");
   if (header[0]) {
-    buf_printf(&f, "#include \"%s\"\n", header + 4); // "src/app.h" -> "app.h"
+    buf_printf(&f, "#include \"%s\"\n", header); // already relative to src/
   } else {
     // No header declares it, so this file carries a copy of the declaration, taken from the
     // file that owns it. Copying is safe: the registry keys on the model's *name*, so a second
     // descriptor with the same shape registers nothing and queries through it are identical.
     // The tidier answer is a header, and the comment says so.
     char decl[4096] = "";
-    char where[512] = "";
-    DIR *d2 = opendir("src");
-    struct dirent *e2;
-    while (d2 && (e2 = readdir(d2))) {
-      size_t len = strlen(e2->d_name);
-      if (len < 3 || strcmp(e2->d_name + len - 2, ".c") != 0) continue;
-      char cp[1024];
-      snprintf(cp, sizeof cp, "src/%s", e2->d_name);
+    char owner[512];
+    scaffold_find_model(mn, ".c", owner, sizeof owner);
+    if (owner[0]) {
+      char cp[1200];
+      snprintf(cp, sizeof cp, "src/%s", owner);
       i64 n = 0;
       char *text = read_all(cp, &n);
-      if (!text) continue;
-      char needle[128];
-      snprintf(needle, sizeof needle, "WEBC_MODEL(%s", mn);
-      char *at = memmem(text, (size_t)n, needle, strlen(needle));
-      if (at) {
-        // to the line where the field list closes: the matching `)` at depth zero
-        i32 depth = 0;
-        char *q = at + strlen("WEBC_MODEL");
-        for (; *q; q++) {
-          if (*q == '(')
-            depth++;
-          else if (*q == ')' && --depth == 0) {
-            q++;
-            break;
+      if (text) {
+        char needle[160];
+        snprintf(needle, sizeof needle, "WEBC_MODEL(%s", mn);
+        char *at = memmem(text, (size_t)n, needle, strlen(needle));
+        if (at) {
+          // to the line where the field list closes: the matching `)` at depth zero
+          i32 depth = 0;
+          char *q = at + strlen("WEBC_MODEL");
+          for (; *q; q++) {
+            if (*q == '(')
+              depth++;
+            else if (*q == ')' && --depth == 0) {
+              q++;
+              break;
+            }
+          }
+          size_t dl = (size_t)(q - at);
+          if (dl < sizeof decl) {
+            memcpy(decl, at, dl);
+            decl[dl] = 0;
           }
         }
-        size_t dl = (size_t)(q - at);
-        if (dl < sizeof decl) {
-          memcpy(decl, at, dl);
-          decl[dl] = 0;
-          snprintf(where, sizeof where, "%s", cp);
-        }
+        free(text);
       }
-      free(text);
-      if (decl[0]) break;
     }
-    if (d2) closedir(d2);
     if (decl[0]) {
       buf_printf(
           &f,
           "// Copied from %s by `webc scaffold`, so this file stands alone. Two descriptors\n"
           "// with one name are one model to the registry; keep them in step, or move the\n"
-          "// declaration into a header (src/models.h) and include it here instead.\n\n%s\n",
-          where, decl);
+          "// declaration into a header and include it here.\n\n%s\n",
+          owner, decl);
     } else {
       buf_printf(&f,
-                 "// %s is not declared in any src/ file this command could read. Declare it here\n"
+                 "// %s is not declared anywhere under src/. Declare it here\n"
                  "// (copy the WEBC_MODEL(%s, …) block) or move it into a header and include it.\n",
                  mn, mn);
     }
   }
-  buf_printf(&f, "\nVec(%s)\n", mn);
+  // A header that declares the model usually declares its Vec too — the scaffold's own app.h
+  // does — and `Vec(Note)` twice is an enumerator redefinition. So the file asks the header it
+  // includes instead of assuming, and a model in a feature folder behaves like one at src/.
+  bool header_has_vec = false;
+  if (header[0]) {
+    char hpath[1200];
+    snprintf(hpath, sizeof hpath, "src/%s", header);
+    i64 hn = 0;
+    char *htext = read_all(hpath, &hn);
+    if (htext) {
+      char vecneedle[160];
+      snprintf(vecneedle, sizeof vecneedle, "Vec(%s)", mn);
+      header_has_vec = memmem(htext, (size_t)hn, vecneedle, strlen(vecneedle)) != nullptr;
+      free(htext);
+    }
+  }
+  if (!header_has_vec) buf_printf(&f, "\nVec(%s)\n", mn);
 
   // the list
   buf_printf(&f,
@@ -10400,7 +10503,7 @@ static int cmd_scaffold(i32 argc, char **argv) {
   }
   buf_printf(&f,
              "            el(\"td\") {\n"
-             "              el(\"a\") { href(fmt(\"/admin/%s/%%lld\", (long long)r->id));"
+             "              el(\"a\") { href(fmt_s(\"/admin/%s/%%lld\", (long long)r->id));"
              " text(\"Edit\"); }\n"
              "              el(\"form\") { post_to(\"/admin/%s/delete\");\n"
              "                hidden_i(\"id\", r->id);\n"

@@ -39,5 +39,41 @@ function run(args, cwd) {
     if (!ok) fail('the scaffolded app does not pass webc check:\n' + check.out.slice(0, 500));
     // refuses to overwrite without --force
     if (run(['scaffold', 'live', 'Note'], dir).ok) fail('re-scaffolding should say the file exists');
+
+    // A model in a feature folder is the layout AGENTS.md teaches. Every other tool read a
+    // `webc.json` path at any depth, and this one read `src/` one level deep — so it missed
+    // `src/notes/notes.h` and the two generated files included a name that did not exist.
+    const nested = path.join(root, 'nested');
+    if (!run(['new', nested, '--template=fullstack'], root).ok) { fail('webc new failed (nested)'); return; }
+    fs.mkdirSync(path.join(nested, 'src', 'notes'));
+    fs.renameSync(path.join(nested, 'src', 'app.h'), path.join(nested, 'src', 'notes', 'notes.h'));
+    fs.writeFileSync(path.join(nested, 'src', 'app.h'), '#pragma once\n#include "notes/notes.h"\n');
+    const ns = run(['scaffold', 'live', 'Note'], nested);
+    if (!ns.ok) fail('scaffold live in a feature folder failed\n' + ns.out.slice(0, 400));
+    else {
+      const nbody = fs.readFileSync(path.join(nested, 'src', 'live_note.c'), 'utf8');
+      if (!nbody.includes('#include "notes/notes.h"'))
+        fail('the nested header was not the one included');
+      if (!fs.readFileSync(path.join(nested, 'tests', 'live_note_test.c'), 'utf8')
+        .includes('#include "notes/notes.h"'))
+        fail('the generated test does not include the nested header');
+      const c = run(['check', '--json'], nested);
+      let nok = false;
+      try { nok = JSON.parse(c.out).ok === true; } catch (e) { nok = false; }
+      if (!nok) fail('the nested app does not pass webc check:\n' + c.out.slice(0, 500));
+    }
+
+    // The server template declares its model in main.c and has no header at all: the command
+    // used to write `#include "app.h"`, a name that template never had, and the compile error
+    // pointed at the missing header rather than at the command that invented it. It says the
+    // fix instead, and writes nothing.
+    const plain = path.join(root, 'plain');
+    if (!run(['new', plain, '--template=server'], root).ok) { fail('webc new failed (server)'); return; }
+    const nope = run(['scaffold', 'live', 'Todo'], plain);
+    if (nope.ok) fail('scaffold live wrote files with no header to include');
+    else if (!nope.out.includes('no header under src/ declares'))
+      fail('scaffold live did not say why it refused: ' + nope.out.slice(0, 300));
+    else if (fs.existsSync(path.join(plain, 'src', 'live_todo.c')))
+      fail('scaffold live refused and wrote the file anyway');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 })();

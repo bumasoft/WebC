@@ -9,6 +9,20 @@ version may change the surface, and `api.txt` is the diff to read when it does.
 
 ### Added
 
+- **Every scaffold's `AGENTS.md` says where code goes**, because the second feature is the
+  question every agent answers alone and then keeps for the life of the app. One folder per
+  feature, with the half in the file suffix (`notes.h` and `notes.c` shared,
+  `notes_routes.c` server, `notes_actions.c` client and its `notes_wire()`), the pages'
+  parts in `src/parts/`, and the two things that stay flat named so nobody nests them:
+  `tests/*_test.c` (the runner reads one directory) and `migrations/` — while `partials/`
+  mirrors the folders and resolves by name, and `public/` is the web root, where a folder is
+  a URL. Not MVC, and the file says why: a
+  model and a view are both `shared`, and MVC's controller is a route here on the server and
+  an action in the browser, so the feature is the one axis the compiler leaves open. The
+  mechanics an agent otherwise learns by breaking the build are stated with it: a `.c`
+  compiles only when `webc.json` lists it, at any depth; bare includes resolve from `src/`
+  and the file's own folder; and `shared` bytes ship to the browser, so a server-only model
+  stays in its route file.
 - **The DX round-3 additions** (measured against a 16k-line port; eighteen friction items, a
   spec each). The ones an app reaches for: `WC_STR`/`WC_TEXT` (the two coercions, named after
   what they return — `WC_TEXT` is what `text_of` could not do), `WC_SLIT`/`WC_STRLIST` (a
@@ -148,6 +162,21 @@ version may change the surface, and `api.txt` is the diff to read when it does.
 
 ### Fixed
 
+- **`webc scaffold` works in a folder, and works on the scaffold it ships with.** Three
+  defects, one shape: the command that generates code you own did not survive being run on
+  `webc new`'s own output. Its model search read `src/` one level deep, so a model in
+  `src/notes/notes.h` — a path every other tool accepts — was found by `webc model from-db`,
+  the linter and the language server, and missed by the scaffold, which then wrote a copy of
+  the declaration instead of the include it needed. The generated admin file re-declared
+  `Vec(Note)` (`redefinition of enumerator WC_KIND_VecNote`) and formatted its edit link with
+  the deprecated `fmt()`, and its header comment spelled `WEBC_MODEL(Note)` at the start of
+  a line, which the reserved-name lint reads as a definition. The search walks the tree in
+  name order now and returns a path relative to `src/` (the spelling `-I src` resolves); the
+  `Vec` line is emitted only when the header it includes does not declare it; the link uses
+  `fmt_s()`; and `scaffold live` refuses, with a sentence, when no header under `src/`
+  declares the model — it used to write two files including `app.h`, a name the `server`
+  template does not have, and the compile error named the missing header rather than the
+  command that invented it.
 - **`webc check --wiring` segfaulted on Linux** (found by this round's own gate, on the machine
   that ran it). `findingf()` took a single argument, and the finding that names a bind with no
   view passed two names to it: the second `%s` read whatever was in the register. On macOS

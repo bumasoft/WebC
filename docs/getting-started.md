@@ -329,8 +329,10 @@ webc explain --project   # the same translator, over the sources, with no build
 
 - **`AGENTS.md`** — every `webc new` writes one into the app: `webc check` as the gate,
   the half rules, `fmt()`/`persist()`, migrations, `partial()` for authored chrome,
-  `head_ld()` for structured data, "believe `webc lint`". Any tool that
-  reads that file works with no other setup.
+  `head_ld()` for structured data, "believe `webc lint`" — and where code goes once the app
+  outgrows one feature: a folder per feature, the half in the file suffix, and the tests,
+  migrations and partials that stay flat named as such. Any tool that reads that file works
+  with no other setup.
 - **`skills/webc/`** — a skill: `SKILL.md` (the five ideas, the loop, recipes, the traps)
   and fourteen reference leaves generated from this documentation. Install it with one
   symlink: `ln -s "$PWD/skills/webc" ~/.agents/skills/webc`. `make skill` regenerates the

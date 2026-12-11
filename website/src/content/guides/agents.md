@@ -24,15 +24,70 @@ the need to think.
 
 ## 1. `AGENTS.md`, which the scaffold writes
 
-Every `webc new` writes one into the app, next to `webc.json`. Each line is a mistake an agent makes
-by default, and the form the framework refuses to let it write:
+Every `webc new` writes one into the app, next to `webc.json`. It opens with where code
+goes — the folder a scaffold grows into when the second feature arrives — and then each
+line is a mistake an agent makes by default, and the form the framework refuses to let it
+write:
 
-```markdown
+````markdown
 # Working in a WebC app
 
 C23, one model declaration for the server and the browser. Verify with
 `webc check` (build + tests + schema + lint); it exits non-zero. Run it after
 every change — a failed build comes back in WebC's words, not the compiler's.
+
+## Where code goes
+
+One folder per feature, and the file suffix names the half, so `webc.json` reads as a
+manifest and a change stays inside one directory:
+
+```text
+src/server.c       boot, /health, the routes that belong to no feature      server
+src/app.h          what more than one feature shares: the page ctx, PARTs   shared
+src/client.c       the one client_main: mount, then each <feature>_wire()   client
+src/notes/
+  notes.h          WEBC_MODEL(Note), NoteCtx, declare_view(Notes)           shared
+  notes.c          view(Notes, c) and the parts only it draws               shared
+  notes_routes.c   GET/POST /notes, and the db_* calls they make            server
+  notes_actions.c  action(...) and void notes_wire(void)                    client
+src/parts/         a part more than one feature draws (a .h and a .c)       shared
+tests/notes_test.c             flat: the runner reads tests/*_test.c, not a tree
+migrations/0003_notes_tag.sql  flat and ordered across the app, not per feature
+partials/notes/card.html       authored HTML; partial("notes/card") finds it
+```
+
+Not MVC, and the compiler is the reason: a model and a view are both `shared` (neither
+can name `db_*` or `req`), and MVC's controller is two halves here — a route on the
+server, an action in the browser. What the compiler does not decide is where a
+*feature* lives, and that is the axis a change follows: a field added to `notes.h`
+moves the page, the form, the API and the row, all inside one folder. The scaffold is
+one feature and starts flat; split when a second arrives — its model and view move
+into their folder, and `app.h` keeps what more than one feature names. (A `web`
+project has only the client files, a `server` project only the server ones.)
+
+- A new `.c` compiles only when `webc.json` lists it under `server`, `shared` or
+  `client` — at any depth, because nothing globs, and one file in two sets is
+  refused. A project with no sets (the `server` template) scans `src/` recursively
+  instead. Header files need no entry.
+- `#include "app.h"` and `#include "notes.h"` resolve at any depth: `src/` and the
+  including file's own folder are on the search path, and an object keeps its folder
+  in its name, so two `view.c` files cannot collide.
+- A model both halves draw lives in `<feature>/<feature>.h`; one only the server reads
+  (an audit row, a join) stays in `_routes.c`, because `shared` bytes ship to the
+  browser.
+- `mount()` runs once, so there is exactly one `client_main`. Each feature's
+  `_actions.c` exposes `void <feature>_wire(void)` holding its `bind()` calls, and
+  `client.c` calls them; a shared view wires with `named()` + `bind()`, since
+  `on_click()` has no server action to name.
+- `webc scaffold Post` writes `src/admin_post.c`; `webc model from-db --write` writes
+  `src/models.c`. Move what they wrote into a feature folder and list it — a folder
+  is a naming choice, not a build one.
+- Never: `utils.c` or `helpers.c` (name the job), `controllers/` (there is no such
+  layer), `src/server/` and `src/client/` mirrors of the sets, a test in a subfolder,
+  or a database call in `shared` — it will not compile, which is the framework's
+  answer and not a style rule.
+
+## The rules that bite
 
 - A `shared` source (see webc.json) reaches neither the database nor the
   request: `db_*`, `req`, `path*`, `query`, `body` are server-half names. Put
@@ -51,26 +106,31 @@ every change — a failed build comes back in WebC's words, not the compiler's.
   content otherwise keeps the placeholder's node and renders empty.
 - A `js()` call from an action runs *before* that action's render; use
   `after_patch()` when the DOM write has to land after it.
-- Authored HTML that is not interpolated is a file under `partials/`, included by
-  `partial("name")` — head chrome is a file edit, not a C string of escaped quotes, and
-  `webc check` verifies every name has its file.
-- Structured data is `head_ld(ld_blog_posting(...))` from `<webc/ld.h>`; `webc lint` refuses
-  the hand-built version, and a field you leave out is omitted, never written empty.
+- Authored HTML that is not interpolated is a file under `partials/`,
+  included by `partial("name")` — head chrome is a file edit, not a C
+  string of escaped quotes. `webc check` verifies every name has its file.
+- Structured data is `head_ld(ld_blog_posting(...))` from `<webc/ld.h>`;
+  `webc lint` refuses the hand-built version, and a field you leave out is
+  omitted, never written empty.
 - `webc lint` names each retired spelling and what to write instead. Believe
   it: the framework refuses the C you are about to write on purpose.
-- Code you own, generated from the app's own models: `webc scaffold Post` writes the
-  admin CRUD, `webc scaffold live Post` the SSE room and its broadcasting mutations,
-  with tests. Edit what they wrote; they never rewrite the model.
+- Code you own, generated from the app's own models: `webc scaffold Post`
+  writes the admin CRUD, `webc scaffold live Post` the SSE room and its
+  broadcasting mutations, with tests. Edit what they wrote; they never
+  rewrite the model.
 - The API boundary is generated too: `webc openapi` writes OpenAPI 3.1 and
-  `webc client --ts` a typed fetch client, from the routes and models. If the app
-  ships `openapi.json` or `webc.client.ts`, keep them current — `--check` (and
-  `webc ci`) fails when they drift.
-- Deploying: `webc deploy --pack docker,fly,systemd,caddy,nginx` writes the ops files
-  (SSE-aware) beside the binary; `webc ci` writes the workflow that runs this file's
-  gate.
-- The full surface is `webc api`; the rules are `docs/reference.md` in the
-  framework checkout; `webc explain` translates a build failure.
-```
+  `webc client --ts` a typed fetch client, from the routes and models. If
+  the app ships `openapi.json` or `webc.client.ts`, keep them current —
+  `--check` (and `webc ci`) fails when they drift.
+- Deploying: `webc deploy --pack docker,fly,systemd,caddy,nginx` writes the
+  ops files (SSE-aware) beside the binary; `webc ci` writes the workflow
+  that runs this file's gate.
+- The framework's documentation is here: `.webc/docs/SKILL.md` routes you to one
+  file per topic (models, http, views, auth, concurrency, stdlib, traps…). Read
+  that before guessing, and never search the framework sources for an answer —
+  `webc docs` rewrites this directory if it is missing.
+- The full surface is `webc api <name>`; `webc explain` translates a build failure.
+````
 
 This is the highest value per line of anything on this page. A skill has to be installed and a server
 has to be configured; `AGENTS.md` is read because it is there, in the one place every harness looks,

@@ -125,6 +125,16 @@ tests/        app_test.c — `webc test` builds and runs every *_test.c
             "data": "/api/notes", "hydrate": true } }
 ```
 
+**Past one feature, a folder per feature**, with the half in the file suffix: `src/notes/notes.h`
+and `notes.c` (shared), `notes_routes.c` (server), `notes_actions.c` (client, plus
+`void notes_wire(void)` that the one `client_main` calls), and `src/parts/` for a part two
+features draw. A set lists files at any depth, `src/` and the file's own folder are on the
+include path, and an object keeps its folder in its name — so the folder costs one edit to
+`webc.json` and nothing else. `tests/` and `migrations/` stay flat — the runner reads one
+directory; `partials/` may mirror the folders (`partial("notes/card")` →
+`partials/notes/card.html`), and `public/` is the web root, so a folder there is a URL. Not MVC: a model and
+a view are both shared, and the controller is a route on the server and an action in the browser.
+
 ## Recipes
 
 **Add a field.** `WEBC_MODEL` gets the tuple (`(done, bool)`, `(title, Text, .max = 200)`,
