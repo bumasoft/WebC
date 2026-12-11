@@ -78,6 +78,28 @@ function run(args, cwd) {
       return;
     }
     console.log('  ok   the source line, its context and the caret are printed under the error');
+
+    // dx spec 4.7: a header that says an out-parameter is required is a promise the compiler
+    // keeps at the call site. A hand-written scanner dereferenced its `u64 *out` and took a
+    // whole server down (`SIGSEGV at 0`) because one caller passed nullptr by design; now the
+    // call does not build, and the sentence names the parameter.
+    const nullable = path.join(dir, 'src', 'main.c');
+    let withNull = fs.readFileSync(nullable, 'utf8').replace('t->idd', 't->id'); // undoing the break above
+    // `str_to_i64` is annotated `wc_nonnull(2)`; nothing else in this app has to change.
+    withNull +=
+      '\nvoid wc_null_out_probe(void) { i64 v = 0; (void)str_to_i64(str_lit("12"), nullptr); (void)v; }\n';
+    fs.writeFileSync(nullable, withNull);
+    const nullbuild = run(['build'], dir);
+    const nullout = nullbuild.out;
+    if (nullbuild.ok) {
+      fail('a null out-parameter built — the annotation is not reaching the app');
+    } else if (!nullout.includes('non-null')) {
+      fail('the null out-parameter failed without naming the requirement:\n' + nullout.slice(0, 800));
+    } else if (!nullout.includes('str_to_i64')) {
+      fail('the null out-parameter error does not name the callee:\n' + nullout.slice(0, 800));
+    } else {
+      console.log('  ok   a null out-parameter is a build error, and names the callee');
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

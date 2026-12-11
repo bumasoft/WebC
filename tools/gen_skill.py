@@ -147,6 +147,19 @@ def guide_page(rel):
     return text.strip() + "\n"
 
 
+def webc_out(args):
+    """Ask the CLI: the tables it gates on are the tables a reader should see."""
+    exe = os.path.join(ROOT, "build", "webc")
+    if not os.path.exists(exe):
+        sys.stderr.write("gen_skill: build/webc is missing — run `make` first\n")
+        sys.exit(1)
+    out = subprocess.run([exe] + args, capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.stderr.write(out.stderr)
+        sys.exit(1)
+    return out.stdout
+
+
 def lint_rules():
     """The retired spellings, straight from the gate that enforces them."""
     exe = os.path.join(ROOT, "build", "webc")
@@ -214,6 +227,9 @@ def build():
         parts = head + [f"- line {n}: {d}\n" for n, d in index] + ["\n---\n\n"]
         files[f"{name}.md"] = "".join(parts) + "\n".join(body).strip() + "\n"
     files["traps.md"] = BANNER + lint_rules().strip() + "\n"
+    # dx spec 4.4: the names the framework's macros already own. A leaf, not a page in the
+    # reference — this is the list you reach for when a *definition* of yours will not compile.
+    files["reserved.md"] = BANNER + webc_out(["lint", "--reserved"]).strip() + "\n"
     dead = orphans(blocks)
     if dead:
         sys.stderr.write(

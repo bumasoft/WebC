@@ -265,9 +265,98 @@ client_main { bind("f_sy", "click", f_pick); return 0; }
     } finally {
       fs.rmSync(dir2, { recursive: true, force: true });
     }
+    // dx spec 4.11: the live *event name* crosses the two halves, and no compiler sees both.
+    // A server that publishes "doc" and a client that listens for "frames" is a page that
+    // connects, streams, and draws nothing — the same class of bug as a drifted hook name.
+    const dir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'webc-liveev-'));
+    try {
+      fs.mkdirSync(path.join(dir3, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir3, 'webc.json'), JSON.stringify({
+        name: 'liveev', server: ['src/routes.c'], shared: ['src/view.c'], client: ['src/client.c'],
+      }));
+      fs.writeFileSync(path.join(dir3, 'src', 'view.c'),
+                       '#include <webc/web.h>\nvoid the_view(WBuild *b) { (void)b; el("div") { } }\n');
+      fs.writeFileSync(path.join(dir3, 'src', 'routes.c'),
+                       '#include <webc/live.h>\n' +
+                       '#include <webc/server.h>\n' +
+                       'GET("/sse") { return live_join("room", "1", str_lit("{}")); }\n');
+      const run3 = () => {
+        try {
+          return execFileSync(CLI, ['check', '--verbose'], {
+            cwd: dir3, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+          }).toString();
+        } catch (e) { return (e.stdout || '') + (e.stderr || ''); }
+      };
+      fs.writeFileSync(path.join(dir3, 'src', 'client.c'), `
+#include <webc/frontend.h>
+client_main { live_connect("/sse", "doc", nullptr); live_open(); return 0; }
+`);
+      const agree = run3();
+      if (agree.includes('live event'))
+        fail('a matching live event name was reported:\n' + agree);
+      fs.writeFileSync(path.join(dir3, 'src', 'client.c'), `
+#include <webc/frontend.h>
+client_main { live_connect("/sse", "frames", nullptr); live_open(); return 0; }
+`);
+      const differ = run3();
+      if (!differ.includes('the two halves name the live event differently'))
+        fail('a mismatched live event name was not reported:\n' + differ);
+      if (!differ.includes('"doc"') || !differ.includes('"frames"'))
+        fail('the live event note does not name both spellings:\n' + differ);
+    } finally {
+      fs.rmSync(dir3, { recursive: true, force: true });
+    }
+    // dx spec 4.3: a project that speaks TLS has to ask for a TLS build, because the library
+    // `webc install` puts down is the stub build — the call links and fails at run time.
+    const dir4 = fs.mkdtempSync(path.join(os.tmpdir(), 'webc-tlswant-'));
+    try {
+      fs.mkdirSync(path.join(dir4, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir4, 'webc.json'), JSON.stringify({
+        name: 'tlswant', server: ['src/main.c'],
+      }));
+      fs.writeFileSync(path.join(dir4, 'src', 'main.c'), `
+#include <webc/server.h>
+int main(void) {
+  char err[128] = {0};
+  WNet s = wc_dial("example.com", 443, err, sizeof err);
+  if (net_ok(s)) wc_dial_tls(&s, "example.com", nullptr, err, sizeof err);
+  wc_net_close(&s);
+  return 0;
+}
+`);
+      const want = (() => {
+        try {
+          return execFileSync(CLI, ['check', '--verbose'], {
+            cwd: dir4, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+          }).toString();
+        } catch (e) { return (e.stdout || '') + (e.stderr || ''); }
+      })();
+      if (!want.includes('does not ask for a TLS build'))
+        fail('a project that calls wc_dial_tls with tls unset was not reported:\n' + want.slice(0, 800));
+      else if (!want.includes('"tls": "openssl"'))
+        fail('the TLS finding does not name the key that fixes it:\n' + want.slice(0, 800));
+      // …and asking for it clears the finding (the build may still need the TLS library, but
+      // the *project* is no longer lying about what it wants)
+      const cfg = JSON.parse(fs.readFileSync(path.join(dir4, 'webc.json'), 'utf8'));
+      cfg.tls = 'openssl';
+      fs.writeFileSync(path.join(dir4, 'webc.json'), JSON.stringify(cfg));
+      const asked = (() => {
+        try {
+          return execFileSync(CLI, ['check', '--verbose'], {
+            cwd: dir4, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+          }).toString();
+        } catch (e) { return (e.stdout || '') + (e.stderr || ''); }
+      })();
+      if (asked.includes('does not ask for a TLS build'))
+        fail('the TLS finding fired for a project that asks for TLS:\n' + asked.slice(0, 800));
+    } finally {
+      fs.rmSync(dir4, { recursive: true, force: true });
+    }
     console.log('  ok   nine bugs named, prose is not a wiring, the list note names state_own, the',
                 'component note counts call sites, the live pair is the rule, clean fixture clean,',
-                'a computed hook name is named with its line and declared with // webc:hook');
+                'a computed hook name is named with its line and declared with // webc:hook,',
+                'a live event name that disagrees across the halves is named, a TLS project',
+                'that never asked for a TLS build is named');
   } catch (e) {
     fail('the CLI run itself failed: ' + (e.stderr || e.message).slice(0, 400));
   } finally {

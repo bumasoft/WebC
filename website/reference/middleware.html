@@ -203,6 +203,27 @@ webc_use(mw_static(&quot;/public&quot;, &quot;public/&quot;));</code></pre></div
 <p>The <code>-lz</code> on every link line is this feature and only this feature: <code>webc build</code> adds it to the app's link, because the framework's own default chain references the middleware. zlib is on macOS and on every Linux worth deploying to; a platform without it is a platform where <code>WEBC_NO_GZIP=1</code> does not help, and the fix is a <code>-lz</code>-shaped one.</p>
 <p>Global middleware runs for unmatched paths too — that is how static files and the dev reload script exist without being routes.</p>
 <p>A chain carries up to <code>WC_MW_MAX</code> (32) middlewares, globally, per group and per route, and the dispatcher runs every one of them — the same number in both places, because a <em>registered</em> middleware that never runs is the worst kind of silent failure. Going over the limit prints one line naming <code>WC_MW_MAX</code> instead of dropping the extra one. The framework's own defaults use ten of the thirty-two (<code>compress</code>, <code>dev</code>, <code>request_id</code>, <code>headers</code>, <code>logging</code>, <code>recover</code>, <code>web-assets</code>, <code>static</code> twice, <code>document</code>, and <code>not_found</code> when <code>webc.json</code> names a file), so an app registers into an empty argument, not a race.</p>
+<h2 id="tls">8h. An outbound connection, and TLS as a project feature<a class="h-anchor" href="#tls" aria-label="Link to this section">#</a></h2>
+<p>An HTTP call to a URL is <code>http_get</code> (§9f). A call to a protocol of your own — a broker socket, an SMTP relay, a line protocol on a port — is <code>webc/net.h</code>, and it is four names:</p>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">char err[256] = {0};
+WNet s = wc_dial(&quot;example.com&quot;, 443, err, sizeof err);
+if (!net_ok(s)) return fail(502, &quot;dial_failed&quot;, &quot;%s&quot;, err);
+if (!wc_dial_tls(&amp;s, &quot;example.com&quot;, nullptr, err, sizeof err))     // verify chain + name
+  return fail(502, &quot;tls_failed&quot;, &quot;%s&quot;, err);
+wc_write_all(&amp;s, &quot;GET / HTTP/1.1\r\nHost: example.com\r\n\r\n&quot;, 38);
+char buf[4096];
+i64 n;
+while ((n = wc_read(&amp;s, buf, sizeof buf)) &gt; 0) fwrite(buf, 1, (size_t)n, stdout);
+wc_net_close(&amp;s);</code></pre></div>
+<p><code>wc_dial</code> connects on a non-blocking socket and parks the green thread instead of blocking a worker; <code>wc_dial_tls</code> hands the socket to OpenSSL and refuses a certificate that is untrusted or that does not name the host (<code>ca_file</code> = null means the system store — the third argument to <code>main</code> in <code>examples/tlsclient</code> is a private CA); <code>wc_read</code>/<code>wc_write</code> are the layered IO, with the <code>WANT_READ</code>/<code>WANT_WRITE</code> retries inside where they belong. <strong>Before this existed</strong> the dial was <code>static</code> in <code>src/client.c</code> and every app that needed it wrote its own, and got the waits wrong in the same place.</p>
+<p><strong>TLS is a build feature and a project asks for it in <code>webc.json</code>:</strong></p>
+<div class="code" data-lang="json"><div class="code__bar"><span class="code__lang">json</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-json">&quot;tls&quot;: &quot;openssl&quot;</code></pre></div>
+<p>The framework installs the <em>stub</em> library by default — &quot;lightweight&quot; has to be true of the binary an app ships, and most deployments terminate TLS at a proxy. A project that sets <code>tls</code> links the second library instead, and the two commands that make it exist are one:</p>
+<div class="code" data-lang="bash"><div class="code__bar"><span class="code__lang">bash</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-bash">make WEBC_TLS=openssl install      # in the WebC checkout: build/tls/libwebc.a
+webc doctor                        # → tls  openssl</code></pre></div>
+<p>Three failures, three sentences, and none of them is an undefined <code>SSL_*</code> symbol:</p>
+<ul><li><code>&quot;tls&quot;: &quot;openssl&quot;</code> and no TLS library → *this project asks for TLS (&quot;tls&quot;: &quot;openssl&quot;) and the<p>TLS library is not installed: make WEBC_TLS=openssl install*.</p></li><li><code>tls_*</code>/<code>wc_dial_tls</code> in the code and no <code>tls</code> key → <code>webc check</code> fails the project, naming<p>the line and the key: the call links against the stubs and fails at run time otherwise.</p></li><li><code>&quot;tls&quot;: &quot;…&quot;</code> naming a backend that is not <code>openssl</code> → the build says so, rather than ignoring<p>a typo in the one key whose absence is invisible.</p></li></ul>
+<p>The server half answers HTTPS on the same socket it would otherwise speak plain HTTP on (<code>WebcOptions{.tls_cert, .tls_key}</code>); a build without the feature refuses to start rather than serving plaintext to a client that asked for TLS. <code>make tls-test</code> is the gate: a throwaway certificate, a real HTTPS server, <code>curl</code>, and <code>examples/tlsclient</code> as the client half.</p>
 <hr>
       <footer class="article__foot"><a class="editlink" href="https://github.com/bumasoft/WebC/blob/main/docs/reference.md" target="_blank" rel="noreferrer">Edit this page on GitHub</a></footer>
       <nav class="pager" aria-label="Previous and next">
@@ -219,6 +240,7 @@ webc_use(mw_static(&quot;/public&quot;, &quot;public/&quot;));</code></pre></div
 <li class="toc__l2"><a href="#8b-order-the-document-is-finished-before-anything-compresses-it">8b. Order: the document is finished before anything compresses it</a></li>
 <li class="toc__l2"><a href="#8c-a-404-that-is-a-page">8c. A 404 that is a page</a></li>
 <li class="toc__l2"><a href="#gzip">gzip</a></li>
+<li class="toc__l2"><a href="#tls">8h. An outbound connection, and TLS as a project feature</a></li>
 </ul></aside></div>
 </div>
 

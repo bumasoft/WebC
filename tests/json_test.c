@@ -171,4 +171,43 @@ TEST(a_pointer_one_level_too_deep_is_a_500_not_a_crash) {
   ASSERT_STR_CONTAINS(body, "json_list");
 }
 
+// ---------------------------------------------------------------- a reply, not a document
+
+// WEBC_JSON is the small struct a *route* answers with. Before it, every reply in a real app
+// was a hand-written jw_obj_begin/jw_kv_str/jw_obj_end chain — the boilerplate the framework
+// exists to remove, and the place a field gets forgotten (dx spec 4.12).
+WEBC_JSON(JReply, (ok, bool), (message, Text), (rev, i64), (ratio, f64), (tag, str))
+
+TEST(a_json_reply_reaches_a_writer_and_comes_back) {
+  JReply r = {.ok = true, .message = "done", .rev = 7, .ratio = 0.5, .tag = {.p = "t", .n = 1}};
+  JsonWriter w;
+  jw_init(&w, wc_app_arena(), 128);
+  JReply_write(&w, &r);
+  str j = jw_finish(&w);
+  // the declaration's order, the codec's spelling, and every member present
+  ASSERT_TRUE(str_find(j, str_lit("{\"ok\":true,\"message\":\"done\",\"rev\":7"), 0) == 0);
+  JParse p = json_parse(wc_app_arena(), j);
+  ASSERT_TRUE(p.ok);
+  JReply back = {0};
+  ASSERT_TRUE(JReply_read(&p, &back));
+  ASSERT_TRUE(back.ok);
+  ASSERT_STR_EQ(back.message, "done");
+  ASSERT_EQ((int)back.rev, 7);
+  ASSERT_TRUE(back.ratio > 0.49 && back.ratio < 0.51);
+  ASSERT_STR_EQ(back.tag.p, "t");
+}
+
+TEST(a_json_reply_reads_a_tree_that_is_already_parsed) {
+  // The shape a command reply arrives in: one object inside the request body, so the tree is
+  // already there and re-texting it to read it would be a copy plus a second parse.
+  JParse p = json_parse(wc_app_arena(), str_lit("{\"ok\":false,\"message\":\"nope\",\"rev\":2}"));
+  ASSERT_TRUE(p.ok);
+  JReply back = {0};
+  ASSERT_TRUE(JReply_read(&p, &back));
+  ASSERT_TRUE(!back.ok);
+  ASSERT_STR_EQ(back.message, "nope");
+  ASSERT_EQ((int)back.rev, 2);
+  ASSERT_STR_EQ(back.tag.p ? back.tag.p : "", ""); // absent leaves the zero the app chose
+}
+
 TEST_MAIN()

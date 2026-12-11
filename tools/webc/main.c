@@ -30,18 +30,18 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
-#include <stdarg.h>
 #include <sqlite3.h> // the schema gate's read-only look at the app's own tables (spec 3.24)
+#include <stdarg.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "explain.h"
 #include "api_search.h"
-#include "facts.h"
-#include "tty.h"
-#include "prefix.h"
 #include "cli.h"
+#include "explain.h"
+#include "facts.h"
+#include "prefix.h"
+#include "tty.h"
 
 // Darwin spells the nanosecond field of struct stat st_mtimespec; glibc and POSIX spell
 // it st_mtim. Same two members, so one #define covers the four places the watcher reads
@@ -68,7 +68,7 @@
 #define APP_VERSION_DEFAULT "0.1.0"
 
 static const char *g_self = "webc"; // argv[0], for the commands that run themselves
-static char g_pack[128];            // `webc deploy --pack`: which ops files to write beside the artifact
+static char g_pack[128]; // `webc deploy --pack`: which ops files to write beside the artifact
 
 // ---------------------------------------------------------------- helpers
 
@@ -195,6 +195,9 @@ typedef struct Config {
   bool dev;
   char cflags[512];
   char ldflags[512];
+  // `tls`: which TLS backend the project wants ("openssl", or absent/"off"). A string because
+  // the backend is a choice; the framework ships stubs by default (dx spec 4.3).
+  char tls[32];
   // `webc`: the framework version this project was written against — an exact number, or a
   // floor written with a leading `>=`. A checkout and an install differ, and the compile
   // error that difference produces names a symbol, never the tree — this is the line that
@@ -264,11 +267,12 @@ static const CfgKey CFG_TOP[] = {
     {"entry", CK_STR, "the server half's main source, when it is not src/main.c"},
     {"web", CK_STR, "the browser half's entry, for a project with no server binary"},
     {"database", CK_STR, "a URL, e.g. sqlite:./data/dev.db or postgres://…"},
-  {"migrations", CK_STR, "the migrations directory, when it is not ./migrations"},
+    {"migrations", CK_STR, "the migrations directory, when it is not ./migrations"},
     {"port", CK_INT, "the port `webc dev` serves on"},
     {"webc", CK_STR, "the framework version this project needs, e.g. \">=0.1.0\""},
     {"cflags", CK_STR, "extra compiler flags, space separated"},
     {"ldflags", CK_STR, "extra linker flags, space separated"},
+    {"tls", CK_STR, "a TLS build for this project: \"openssl\" (or absent = off)"},
     {"server", CK_ARR, "the sources only the server half compiles"},
     {"shared", CK_ARR, "the sources both halves compile"},
     {"client", CK_ARR, "the sources only the browser half compiles"},
@@ -276,7 +280,8 @@ static const CfgKey CFG_TOP[] = {
     {"boot", CK_OBJ, "the page shell: title, lang, css, icon, el, portal, data, hydrate"},
     {"budget", CK_OBJ, "what the app promises to weigh: \"wasm\", gzipped bytes"},
     {"csp", CK_OBJ, "the Content-Security-Policy: img_src, script_src, no_default"},
-    {"not_found", CK_STR, "an HTML file a browser gets for a URL nobody routed, e.g. \"public/404.html\""},
+    {"not_found", CK_STR,
+     "an HTML file a browser gets for a URL nobody routed, e.g. \"public/404.html\""},
     {"allow_schema_drift", CK_BOOL,
      "let `webc check` pass when the database is ahead of the models (off by default)"},
     {"lint", CK_OBJ, "the lint gate: which docs may name a retired spelling on purpose"},
@@ -330,8 +335,10 @@ static const char *cfg_suggest(const CfgKey *t, size_t n, str key) {
     str cand = {(char *)t[i].name, strlen(t[i].name)};
     if (key.n > 32 || cand.n > 32) continue;
     i32 d[33][33];
-    for (i32 r = 0; r <= (i32)key.n; r++) d[r][0] = r;
-    for (i32 c2 = 0; c2 <= (i32)cand.n; c2++) d[0][c2] = c2;
+    for (i32 r = 0; r <= (i32)key.n; r++)
+      d[r][0] = r;
+    for (i32 c2 = 0; c2 <= (i32)cand.n; c2++)
+      d[0][c2] = c2;
     for (i32 r = 1; r <= (i32)key.n; r++)
       for (i32 c2 = 1; c2 <= (i32)cand.n; c2++) {
         i32 sub = d[r - 1][c2 - 1] + (key.p[r - 1] != cand.p[c2 - 1]);
@@ -349,28 +356,39 @@ static const char *cfg_suggest(const CfgKey *t, size_t n, str key) {
 static bool cfg_kind_ok(JVal *v, CfgKind k) {
   if (!v) return true;
   switch (k) {
-  case CK_STR: return v->kind == J_STR;
-  case CK_INT: return v->kind == J_NUM;
-  case CK_BOOL: return v->kind == J_BOOL;
-  case CK_ARR: return v->kind == J_ARR;
-  case CK_OBJ: return v->kind == J_OBJ;
+  case CK_STR:
+    return v->kind == J_STR;
+  case CK_INT:
+    return v->kind == J_NUM;
+  case CK_BOOL:
+    return v->kind == J_BOOL;
+  case CK_ARR:
+    return v->kind == J_ARR;
+  case CK_OBJ:
+    return v->kind == J_OBJ;
   }
   return true;
 }
 
 static const char *cfg_kind_name(CfgKind k) {
   switch (k) {
-  case CK_STR: return "a string";
-  case CK_INT: return "a number";
-  case CK_BOOL: return "true or false";
-  case CK_ARR: return "a list";
-  case CK_OBJ: return "an object";
+  case CK_STR:
+    return "a string";
+  case CK_INT:
+    return "a number";
+  case CK_BOOL:
+    return "true or false";
+  case CK_ARR:
+    return "a list";
+  case CK_OBJ:
+    return "an object";
   }
   return "a value";
 }
 
 // Returns the number of problems, having printed each one with the line's own words.
-static i32 config_reject(const CfgKey *t, size_t n, JVal *obj, const char *path, const char *where) {
+static i32 config_reject(const CfgKey *t, size_t n, JVal *obj, const char *path,
+                         const char *where) {
   i32 bad = 0;
   for (i32 i = 0; i < obj->n; i++) {
     str key = obj->keys[i];
@@ -425,13 +443,14 @@ static void config_validate(JVal *v, const char *path) {
         for (i32 j = 0; j < vb->n; j++) {
           str x = json_as_str(json_at(va, i)), y = json_as_str(json_at(vb, j));
           if (x.n && str_eq(x, y)) {
-            fprintf(stderr, "%s: \"%.*s\" is in both %s and %s — pick one set\n", path,
-                    (int)x.n, x.p, sets[a], sets[b]);
+            fprintf(stderr, "%s: \"%.*s\" is in both %s and %s — pick one set\n", path, (int)x.n,
+                    x.p, sets[a], sets[b]);
             bad++;
           }
         }
     }
-  if (bad) die("%s: %d problem(s); the settings it accepts are in docs/reference.md §13e", path, bad);
+  if (bad)
+    die("%s: %d problem(s); the settings it accepts are in docs/reference.md §13e", path, bad);
 }
 
 static void config_load(Config *c, const char *root) {
@@ -484,8 +503,8 @@ static void config_load(Config *c, const char *root) {
       for (i32 i = 0; i < con->n && at + 1 < sizeof c->dev_connect; i++) {
         JVal *it = json_at(con, i);
         if (!it || it->kind != J_STR || it->s.n == 0) continue;
-        int w = snprintf(c->dev_connect + at, sizeof c->dev_connect - at, "%s%.*s",
-                         at ? " " : "", (int)it->s.n, it->s.p);
+        int w = snprintf(c->dev_connect + at, sizeof c->dev_connect - at, "%s%.*s", at ? " " : "",
+                         (int)it->s.n, it->s.p);
         if (w > 0) at += (size_t)w;
       }
     }
@@ -505,8 +524,8 @@ static void config_load(Config *c, const char *root) {
       for (i32 i = 0; i < exempt->n && c->lint_exempt_n < 16; i++) {
         str one = json_as_str(json_at(exempt, i));
         if (one.n == 0) continue;
-        snprintf(c->lint_exempt[c->lint_exempt_n++], sizeof c->lint_exempt[0], "%.*s",
-                 (int)one.n, one.p);
+        snprintf(c->lint_exempt[c->lint_exempt_n++], sizeof c->lint_exempt[0], "%.*s", (int)one.n,
+                 one.p);
       }
   }
   str web = jstr(v, "web", "");
@@ -529,6 +548,9 @@ static void config_load(Config *c, const char *root) {
   str cflags = jstr(v, "cflags", "");
   str ldflags = jstr(v, "ldflags", "");
   snprintf(c->cflags, sizeof c->cflags, "%.*s", (int)cflags.n, cflags.p);
+  str tls = jstr(v, "tls", "");
+  snprintf(c->tls, sizeof c->tls, "%.*s", (int)tls.n, tls.p);
+  if (!strcmp(c->tls, "off") || !strcmp(c->tls, "none")) c->tls[0] = 0;
   str webc_pin = jstr(v, "webc", "");
   snprintf(c->webc, sizeof c->webc, "%.*s", (int)webc_pin.n, webc_pin.p);
   snprintf(c->ldflags, sizeof c->ldflags, "%.*s", (int)ldflags.n, ldflags.p);
@@ -597,13 +619,16 @@ static void sources_add(Sources *s, const char *p) {
 // half being built, so a symbol is always defined in the file a reader expects.
 static void collect_set(Config *c, Sources *s, Target t) {
   memset(s, 0, sizeof *s);
-  for (i32 i = 0; i < c->shared.n; i++) sources_add(s, c->shared.paths[i]);
+  for (i32 i = 0; i < c->shared.n; i++)
+    sources_add(s, c->shared.paths[i]);
   const FileSet *own = t == TARGET_SERVER ? &c->server : &c->client;
-  for (i32 i = 0; i < own->n; i++) sources_add(s, own->paths[i]);
+  for (i32 i = 0; i < own->n; i++)
+    sources_add(s, own->paths[i]);
   if (s->n == 0 && c->has_sets && t == TARGET_CLIENT) {
     // a project may keep its client half in one `web` file and declare no set
     sources_add(s, c->web);
-    for (i32 i = 0; i < c->shared.n; i++) sources_add(s, c->shared.paths[i]);
+    for (i32 i = 0; i < c->shared.n; i++)
+      sources_add(s, c->shared.paths[i]);
   }
 }
 
@@ -686,20 +711,22 @@ static void say_c23_missing(void) {
   if (p) {
     if (fgets(ver, sizeof ver, p)) {
       size_t n = strlen(ver);
-      while (n && (ver[n - 1] == '\n' || ver[n - 1] == '\r')) ver[--n] = 0;
+      while (n && (ver[n - 1] == '\n' || ver[n - 1] == '\r'))
+        ver[--n] = 0;
     }
     pclose(p);
   }
-  fprintf(stderr,
-          "\033[1mwebc\033[0m %s cannot build C23%s%s\n"
-          "      WebC needs clang 21 or newer: the framework and its suite use \033[1m-std=c23\033[0m\n"
-          "      and \033[1m#embed\033[0m, and a compiler without them fails on the first file.\n"
-          "\n"
-          "      macOS:    brew install llvm && export CC=$(brew --prefix llvm)/bin/clang\n"
-          "      Debian:   apt install clang-21 && export CC=clang-21\n"
-          "\n"
-          "      Then \033[1mwebc doctor\033[0m says what it found.\n",
-          g_cc, ver[0] ? " — " : "", ver);
+  fprintf(
+      stderr,
+      "\033[1mwebc\033[0m %s cannot build C23%s%s\n"
+      "      WebC needs clang 21 or newer: the framework and its suite use \033[1m-std=c23\033[0m\n"
+      "      and \033[1m#embed\033[0m, and a compiler without them fails on the first file.\n"
+      "\n"
+      "      macOS:    brew install llvm && export CC=$(brew --prefix llvm)/bin/clang\n"
+      "      Debian:   apt install clang-21 && export CC=clang-21\n"
+      "\n"
+      "      Then \033[1mwebc doctor\033[0m says what it found.\n",
+      g_cc, ver[0] ? " — " : "", ver);
 }
 
 // The same, without the echo: `webc size` asks llvm-nm a question, and a tool's whole
@@ -873,19 +900,20 @@ static void obj_slug(char *out, size_t cap, const char *prefix, const char *path
       h *= 1099511628211ull;
     }
     for (; *b && o + 10 < cap; b++)
-      out[o++] = ((*b >= 'a' && *b <= 'z') || (*b >= 'A' && *b <= 'Z') ||
-                  (*b >= '0' && *b <= '9'))
+      out[o++] = ((*b >= 'a' && *b <= 'z') || (*b >= 'A' && *b <= 'Z') || (*b >= '0' && *b <= '9'))
                      ? *b
                      : '_';
     o += (size_t)snprintf(out + o, cap - o, "_%08x", (unsigned)(h >> 32));
     out[o] = 0;
     return;
   }
-  while (path[0] == '.' && path[1] == '/') path += 2;
+  while (path[0] == '.' && path[1] == '/')
+    path += 2;
   for (; *path && o + 1 < cap; path++) {
     char ch = *path;
-    out[o++] = ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) ? ch
-                                                                                                : '_';
+    out[o++] = ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+                   ? ch
+                   : '_';
   }
   out[o] = 0;
 }
@@ -904,7 +932,8 @@ static bool obj_fresh(const char *obj, const char *flags) {
     return false;
   }
   bool same = strcmp(prev, flags) == 0;
-  if (!same && dbg) fprintf(stderr, "  [stale] %s: flags differ\n  was: %s\n  now: %s\n", obj, prev, flags);
+  if (!same && dbg)
+    fprintf(stderr, "  [stale] %s: flags differ\n  was: %s\n  now: %s\n", obj, prev, flags);
   free(prev);
   if (!same) return false;
   // the .d lives next to the *stem*, not next to the object ("view.o" -> "view.d")
@@ -923,7 +952,8 @@ static bool obj_fresh(const char *obj, const char *flags) {
   p = p ? p + 1 : deps;
   bool fresh = true;
   while (*p) {
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+      p++;
     if (!*p) break;
     // clang writes one dependency per line with a trailing backslash, and escapes a
     // space inside a path as "\ ". Both have to be understood: a path with a space in it
@@ -1016,7 +1046,56 @@ static bool build_wasm(Config *c, bool release, const char *outpath);
 static char *read_all(const char *path, i64 *n_out);
 
 // Does this project ship a browser half at all?
-static bool has_client_half(Config *c) { return c->client.n > 0 || (c->web[0] && path_exists(c->web)); }
+static bool has_client_half(Config *c) {
+  return c->client.n > 0 || (c->web[0] && path_exists(c->web));
+}
+
+// `"tls": "openssl"` — the project asked for a TLS build (dx spec 4.3). The library the
+// framework installs is the *stub* one, so a project that wants TLS links the second library
+// `make WEBC_TLS=openssl install` puts beside it, and compiles with the define that turns the
+// stubs into calls. A project that asks and does not have it gets one sentence with the fix,
+// not a wall of undefined `SSL_*` symbols.
+static bool tls_project(const Config *c, char *cflags, size_t ccap, char *ldflags, size_t lcap,
+                        char *lib, size_t libcap, char *err, size_t errcap) {
+  if (!c->tls[0]) return true; // the default: plain sockets, no TLS, no cost
+  if (strcmp(c->tls, "openssl") != 0) {
+    snprintf(err, errcap,
+             "webc.json: \"tls\": \"%s\" is not a backend this build knows — \"openssl\" is",
+             c->tls);
+    return false;
+  }
+  char tls_lib[1024];
+  snprintf(tls_lib, sizeof tls_lib, "%s/build/tls/libwebc.a", webc_prefix());
+  if (!path_exists(tls_lib)) {
+    snprintf(err, errcap,
+             "this project asks for TLS (\"tls\": \"openssl\") and the TLS library is not "
+             "installed: make WEBC_TLS=openssl install");
+    return false;
+  }
+  // pkg-config answers on Linux and on a brew'd macOS; the two standard prefixes are the
+  // fallback the Makefile uses for the same reason.
+  char cf[512] = "", lf[512] = "";
+  FILE *p = popen("pkg-config --cflags openssl 2>/dev/null", "r");
+  if (p) {
+    if (!fgets(cf, sizeof cf, p)) cf[0] = 0;
+    pclose(p);
+  }
+  p = popen("pkg-config --libs openssl 2>/dev/null", "r");
+  if (p) {
+    if (!fgets(lf, sizeof lf, p)) lf[0] = 0;
+    pclose(p);
+  }
+  if (!lf[0]) snprintf(lf, sizeof lf, "-L/opt/homebrew/lib -L/usr/local/lib -lssl -lcrypto");
+  if (!cf[0]) snprintf(cf, sizeof cf, "-I/opt/homebrew/include -I/usr/local/include");
+  for (char *q = cf; *q; q++)
+    if (*q == '\n') *q = 0;
+  for (char *q = lf; *q; q++)
+    if (*q == '\n') *q = 0;
+  snprintf(cflags, ccap, "-DWEBC_TLS_OPENSSL=1 %s", cf);
+  snprintf(ldflags, lcap, "%s", lf);
+  snprintf(lib, libcap, "%s", tls_lib);
+  return true;
+}
 
 // The compiler flags every object of the native half is built with. It is also the value
 // the object cache compares: anything that would change the output (and nothing that
@@ -1031,11 +1110,23 @@ static void native_flags(Config *c, bool release, char *out, size_t cap, char *k
   // headers go through -isystem, so their partial initialisers (WC_QUAL and friends) stay
   // quiet — the warning is for first-party code, and only first-party code. Measured
   // across examples/: one warning in nine apps, and it is a real partial initialiser.
+  // -Werror=nonnull is the other half of dx spec 4.7: a header that says an out-parameter is
+  // required is a promise the compiler can keep at the *call* site, and a warning nobody can
+  // fail is a comment. `wc_opt_out(k)` opts a parameter out, so the escape hatch is in the
+  // header rather than in a flag.
   snprintf(out, cap,
            "-std=c23 -g %s -Werror=return-type -Wno-unused-parameter "
            "-Wmissing-field-initializers -Werror=missing-field-initializers "
+           "-Wnonnull -Werror=nonnull "
            "-isystem %s -I %s -D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1",
            release ? "-O2" : "-O0", inc, c->src);
+  if (c->tls[0]) {
+    char tcf[640] = "", tlf[640] = "", tlib[1024], terr[256];
+    if (tls_project(c, tcf, sizeof tcf, tlf, sizeof tlf, tlib, sizeof tlib, terr, sizeof terr)) {
+      size_t l = strlen(out);
+      snprintf(out + l, cap - l, " %s", tcf);
+    }
+  }
   if (c->cflags[0]) {
     size_t l = strlen(out);
     snprintf(out + l, cap - l, " %s", c->cflags);
@@ -1053,6 +1144,13 @@ static bool build_native_once(Config *c, bool release, const char *outpath) {
   char lib[1024], inc[1024];
   snprintf(lib, sizeof lib, "%s/build/libwebc.a", webc_prefix());
   snprintf(inc, sizeof inc, "%s/include", webc_prefix());
+  // a TLS project links the TLS library, and the failure says the sentence that fixes it
+  char tls_ld[640] = "", tls_err[256] = "";
+  if (c->tls[0] && !tls_project(c, (char[640]){0}, 640, tls_ld, sizeof tls_ld, lib, sizeof lib,
+                                tls_err, sizeof tls_err)) {
+    fprintf(stderr, "\nwebc: %s\n", tls_err);
+    return false;
+  }
   char out_dir[1024];
   snprintf(out_dir, sizeof out_dir, "%s", outpath);
   char *slash = strrchr(out_dir, '/');
@@ -1075,8 +1173,10 @@ static bool build_native_once(Config *c, bool release, const char *outpath) {
     Buf cmd;
     buf_init(&cmd, nullptr, 4096);
     buf_printf(&cmd, "%s %s", g_cc, flags);
-    for (i32 i = 0; i < s.n; i++) buf_printf(&cmd, " %s", s.paths[i]);
+    for (i32 i = 0; i < s.n; i++)
+      buf_printf(&cmd, " %s", s.paths[i]);
     buf_printf(&cmd, " %s -o %s -lpthread -lz -lsqlite3", lib, outpath);
+    if (tls_ld[0]) buf_printf(&cmd, " %s", tls_ld);
     if (ldflags[0]) buf_printf(&cmd, " %s", ldflags);
     ok = run_cmd(buf_cstr(&cmd), false);
     buf_free(&cmd);
@@ -1090,11 +1190,14 @@ static bool build_native_once(Config *c, bool release, const char *outpath) {
     if (ok) {
       Buf cmd;
       buf_init(&cmd, nullptr, 4096);
-      buf_printf(&cmd, "%s -o %s %s %s -lpthread -lz -lsqlite3", g_cc, outpath, buf_cstr(&objs), lib);
+      buf_printf(&cmd, "%s -o %s %s %s -lpthread -lz -lsqlite3", g_cc, outpath, buf_cstr(&objs),
+                 lib);
+      if (tls_ld[0]) buf_printf(&cmd, " %s", tls_ld);
       if (ldflags[0]) buf_printf(&cmd, " %s", ldflags);
       // the link line must not start with a stray space inside the shell word
       char *c0 = buf_cstr(&cmd);
-      while (*c0 == ' ') c0++;
+      while (*c0 == ' ')
+        c0++;
       ok = run_cmd(c0, false);
       buf_free(&cmd);
     }
@@ -1102,7 +1205,8 @@ static bool build_native_once(Config *c, bool release, const char *outpath) {
   buf_free(&objs);
   i64 took = wc_time_ms() - t0;
   if (ok && trace_on())
-    info("built %s (%d source%s, %.2f s)", outpath, s.n, s.n == 1 ? "" : "s", (double)took / 1000.0);
+    info("built %s (%d source%s, %.2f s)", outpath, s.n, s.n == 1 ? "" : "s",
+         (double)took / 1000.0);
   else if (ok)
     info("built %s (%.1f s)", outpath, (double)took / 1000.0);
   return ok;
@@ -1199,9 +1303,8 @@ static bool build(Config *c, const char *target, bool release, const char *out) 
   bool server_half = c->has_sets ? c->server.n > 0 : (c->entry[0] && path_exists(c->entry));
   if (!server_half) {
     if (!c->client.n && (!c->web[0] || !path_exists(c->web))) {
-      fprintf(stderr,
-              "webc: no entry point — webc.json names none of `server`, `client`, "
-              "`entry` or `web`\n");
+      fprintf(stderr, "webc: no entry point — webc.json names none of `server`, `client`, "
+                      "`entry` or `web`\n");
       return false;
     }
     char wout[1024];
@@ -1272,7 +1375,8 @@ static bool find_wasi(char *out, size_t cap) {
 
 static const char *WASM_EXPORTS =
     "-Wl,--export=webc_start -Wl,--export=webc_dispatch -Wl,--export=webc_take_cmds "
-    "-Wl,--export=webc_cmds_len -Wl,--export=webc_alloc -Wl,--export=webc_free -Wl,--export=webc_probe -Wl,--export=webc_arena "
+    "-Wl,--export=webc_cmds_len -Wl,--export=webc_alloc -Wl,--export=webc_free "
+    "-Wl,--export=webc_probe -Wl,--export=webc_arena "
     "-Wl,--export=webc_action -Wl,--export=webc_js_settle "
     "-Wl,--export-memory";
 
@@ -1289,11 +1393,15 @@ typedef struct LinkHint {
 static const LinkHint kLinkHints[] = {
     {"wc_prose", "prose() / prose_with()",
      "render that text in a `server` source or a page view and pass the markup in"},
-    {"wc_sort_vec_", "sort_by() / sort_desc()", "sort in the server half, or sort the vec before you pass it"},
-    {"wc_sort_rows_", "sort_by() / sort_desc()", "sort in the server half, or sort the vec before you pass it"},
-    {"wc_filter", "filter_str() / filter_i64() / filter_bool()", "filter in the server half, or filter before you pass it"},
+    {"wc_sort_vec_", "sort_by() / sort_desc()",
+     "sort in the server half, or sort the vec before you pass it"},
+    {"wc_sort_rows_", "sort_by() / sort_desc()",
+     "sort in the server half, or sort the vec before you pass it"},
+    {"wc_filter", "filter_str() / filter_i64() / filter_bool()",
+     "filter in the server half, or filter before you pass it"},
     {"wc_htmlcheck", "the HTML checker", "it runs in tests and on the server only"},
-    {"db_", "the database", "a mounted component has no database: fetch in the server half (js_then) and pass it down"},
+    {"db_", "the database",
+     "a mounted component has no database: fetch in the server half (js_then) and pass it down"},
     {"wc_body", "body_try() and request bodies", "request bodies belong to the server half"},
     {"form_", "forms and validators", "the form helpers run in the server half"},
     {"auth_", "sessions and auth", "auth needs the server half"},
@@ -1316,7 +1424,8 @@ static const char *src_for_object(const char *obj, const Sources *app, char *buf
   const char *base = strrchr(obj, '/');
   base = base ? base + 1 : obj;
   size_t stem = 0;
-  while (base[stem] && base[stem] != '.') stem++;
+  while (base[stem] && base[stem] != '.')
+    stem++;
   static const char *prefixes[] = {"app_", "fw_", ""};
   for (i32 i = 0; app && i < app->n; i++) {
     char slug[600];
@@ -1332,7 +1441,8 @@ static const char *src_for_object(const char *obj, const Sources *app, char *buf
   // directory, from the one-shot link) falls back to the basename — and says *all* the
   // files that answer to it, because blaming the wrong one is worse than naming two.
   stem = 0;
-  while (base[stem] && base[stem] != '-' && base[stem] != '.') stem++;
+  while (base[stem] && base[stem] != '-' && base[stem] != '.')
+    stem++;
   size_t at = 0;
   i32 matches = 0;
   for (i32 i = 0; app && i < app->n; i++) {
@@ -1377,7 +1487,8 @@ static int explain_link(Buf *log, const Sources *app, const Sources *fw) {
   size_t i = 0;
   while (i < text.n) {
     size_t eol = i;
-    while (eol < text.n && text.p[eol] != '\n') eol++;
+    while (eol < text.n && text.p[eol] != '\n')
+      eol++;
     str line = {text.p + i, eol - i};
     i = eol + 1;
     // wasm-ld says: <obj>: undefined symbol: <sym>
@@ -1385,7 +1496,10 @@ static int explain_link(Buf *log, const Sources *app, const Sources *fw) {
     const char marker[] = "undefined symbol: ";
     i64 m = -1;
     for (size_t k = 0; k + sizeof marker - 1 <= line.n; k++)
-      if (memcmp(line.p + k, marker, sizeof marker - 1) == 0) { m = (i64)k; break; }
+      if (memcmp(line.p + k, marker, sizeof marker - 1) == 0) {
+        m = (i64)k;
+        break;
+      }
     if (m < 0) continue;
     (void)at;
     str sym = str_sub(line, (size_t)(m + (i64)sizeof marker - 1), line.n);
@@ -1394,10 +1508,10 @@ static int explain_link(Buf *log, const Sources *app, const Sources *fw) {
     // the call came from, and the object's stem is the source's basename.
     char obj[1024] = {0}, file[1024] = {0};
     for (size_t k = (size_t)m; k > 3; k--)
-      if (line.p[k] == 'o' && line.p[k - 1] == '.' && line.p[k - 2] == ' ' +
-          line.p[k - 2] - ' ') {
+      if (line.p[k] == 'o' && line.p[k - 1] == '.' && line.p[k - 2] == ' ' + line.p[k - 2] - ' ') {
         size_t from = k;
-        while (from > 0 && line.p[from - 1] != ' ' && line.p[from - 1] != ':') from--;
+        while (from > 0 && line.p[from - 1] != ' ' && line.p[from - 1] != ':')
+          from--;
         size_t n = k + 1 - from < sizeof obj - 1 ? k + 1 - from : sizeof obj - 1;
         memcpy(obj, line.p + from, n);
         break;
@@ -1405,10 +1519,14 @@ static int explain_link(Buf *log, const Sources *app, const Sources *fw) {
     const char *where = src_for_object(obj, app, file, sizeof file);
     const char *fws = where ? nullptr : fw_for_object(obj, fw);
     char symc[256] = {0};
-    snprintf(symc, sizeof symc, "%.*s", (int)(sym.n < sizeof symc - 1 ? sym.n : sizeof symc - 1), sym.p);
+    snprintf(symc, sizeof symc, "%.*s", (int)(sym.n < sizeof symc - 1 ? sym.n : sizeof symc - 1),
+             sym.p);
     const LinkHint *h = nullptr;
     for (const LinkHint *q = kLinkHints; q->prefix; q++)
-      if (strncmp(symc, q->prefix, strlen(q->prefix)) == 0) { h = q; break; }
+      if (strncmp(symc, q->prefix, strlen(q->prefix)) == 0) {
+        h = q;
+        break;
+      }
     if (fws) {
       // The framework's own object needs a symbol the module does not link. The app's
       // sources are fine; FRONTEND_SRC (the list of sources the wasm module links) is
@@ -1416,19 +1534,22 @@ static int explain_link(Buf *log, const Sources *app, const Sources *fw) {
       // log_write" was refs.c's warn path, and refs.c is the framework's.
       const char *fb = strrchr(fws, '/');
       fb = fb ? fb + 1 : fws;
-      fprintf(stderr, "\nwebc: the framework's own `%s` needs `%s`, which the browser half does not link.\n"
-                      "      fix: this is a framework gap, not one in your sources: `%s` is missing\n"
-                      "      from FRONTEND_SRC in tools/webc/main.c, the list of sources the\n"
-                      "      browser half links.\n",
+      fprintf(stderr,
+              "\nwebc: the framework's own `%s` needs `%s`, which the browser half does not link.\n"
+              "      fix: this is a framework gap, not one in your sources: `%s` is missing\n"
+              "      from FRONTEND_SRC in tools/webc/main.c, the list of sources the\n"
+              "      browser half links.\n",
               fb, symc, fb);
     } else if (h)
-      fprintf(stderr, "\nwebc: %s calls %s, which is not part of the browser half.\n"
-                      "      fix: %s\n",
+      fprintf(stderr,
+              "\nwebc: %s calls %s, which is not part of the browser half.\n"
+              "      fix: %s\n",
               where ? where : "a shared source", h->api, h->fix);
     else
-      fprintf(stderr, "\nwebc: %s needs `%s`, which the browser half does not link.\n"
-                      "      fix: move that call into a `server` source, or stop calling it "
-                      "from the client half.\n",
+      fprintf(stderr,
+              "\nwebc: %s needs `%s`, which the browser half does not link.\n"
+              "      fix: move that call into a `server` source, or stop calling it "
+              "from the client half.\n",
               where ? where : "a shared source", symc);
     explained++;
   }
@@ -1452,16 +1573,17 @@ static const char *FRONTEND_SRC =
     // which blames the app's shared source for a need that is the framework's own. The
     // metrics half of log.c (wm_stats, wtask_live) is dropped when no view calls it, the
     // same way timekit.c's scheduler dependency is.
-    "core.c react.c dom.c json.c model.c fe.c js.c host.c wasm_glue.c prose.c rows.c urlkit.c refs.c log.c"
+    "core.c react.c dom.c json.c model.c fe.c js.c host.c wasm_glue.c prose.c rows.c urlkit.c "
+    "refs.c log.c"
     // live.c for the same reason: the module's client half is `#if defined(__wasm__)` in the
     // same file as the server's, so a `live_connect` in an app's client file is `undefined
     // symbol: wc_live_connect`. Its server half costs the browser nothing — --gc-sections
     // drops it when no view calls it.
     " timekit.c i18n.c live.c crypto.c";
-    // crypto.c for the same reason: `model_json_write`'s WK_BYTES case calls
-    // `base64_encode`, so an app whose client half encodes a model (a save that posts
-    // JSON) fails to link with `undefined symbol: base64_encode`. The hashing and
-    // entropy halves are dropped by --gc-sections when no view calls them.
+// crypto.c for the same reason: `model_json_write`'s WK_BYTES case calls
+// `base64_encode`, so an app whose client half encodes a model (a save that posts
+// JSON) fails to link with `undefined symbol: base64_encode`. The hashing and
+// entropy halves are dropped by --gc-sections when no view calls them.
 
 static bool build_wasm(Config *c, bool release, const char *outpath) {
   char wasi[1024];
@@ -1477,14 +1599,15 @@ static bool build_wasm(Config *c, bool release, const char *outpath) {
 #else
     const char *wasi_tar = "wasi-sdk-34.0-x86_64-linux.tar.gz";
 #endif
-    fprintf(stderr,
-            "webc: the wasm target needs wasi-sdk (clang + wasm-ld + a sysroot).\n"
-            "      curl -L -o /tmp/wasi-sdk.tar.gz \\\n"
-            "        https://github.com/WebAssembly/wasi-sdk/releases/download/"
-            "wasi-sdk-34/%s\n"
-            "      tar xzf /tmp/wasi-sdk.tar.gz -C ~ --strip-components=1 --one-top-level=wasi-sdk\n"
-            "      # then: export PATH=$HOME/wasi-sdk/bin:$PATH, or unpack into ~/.local/share\n",
-            wasi_tar);
+    fprintf(
+        stderr,
+        "webc: the wasm target needs wasi-sdk (clang + wasm-ld + a sysroot).\n"
+        "      curl -L -o /tmp/wasi-sdk.tar.gz \\\n"
+        "        https://github.com/WebAssembly/wasi-sdk/releases/download/"
+        "wasi-sdk-34/%s\n"
+        "      tar xzf /tmp/wasi-sdk.tar.gz -C ~ --strip-components=1 --one-top-level=wasi-sdk\n"
+        "      # then: export PATH=$HOME/wasi-sdk/bin:$PATH, or unpack into ~/.local/share\n",
+        wasi_tar);
     return false;
   }
   char clang[1200], sysroot[1200];
@@ -1504,8 +1627,9 @@ static bool build_wasm(Config *c, bool release, const char *outpath) {
   buf_init(&base, nullptr, 4096);
   // -mexec-model is a link-time option (it picks the crt), not a compile-time one: clang
   // rejects it inside a -c invocation, so it belongs on the link command and nowhere else.
-  buf_printf(&base, "--target=wasm32-wasip1 -std=c23 %s -ffunction-sections -fdata-sections "
-                    "-DWEBC_NO_TASKS=1 -I %s",
+  buf_printf(&base,
+             "--target=wasm32-wasip1 -std=c23 %s -ffunction-sections -fdata-sections "
+             "-DWEBC_NO_TASKS=1 -I %s",
              release ? "-Oz" : "-O1", inc);
   if (sysroot[0]) buf_printf(&base, " --sysroot=%s", sysroot);
   if (getenv("WEBC_TRACE_EVENTS")) buf_puts(&base, " -DWEBC_TRACE_EVENTS=1");
@@ -1515,8 +1639,10 @@ static bool build_wasm(Config *c, bool release, const char *outpath) {
   // The app's client half: the declared `client` set plus `shared`, or, in a project that
   // declares no sets, the single `web` entry.
   Sources appset = {0};
-  if (c->has_sets) collect_sources_for(c, &appset, TARGET_CLIENT);
-  else if (c->web[0]) sources_add(&appset, c->web);
+  if (c->has_sets)
+    collect_sources_for(c, &appset, TARGET_CLIENT);
+  else if (c->web[0])
+    sources_add(&appset, c->web);
 
   Sources fw = {0};
   char list[512];
@@ -1545,8 +1671,8 @@ static bool build_wasm(Config *c, bool release, const char *outpath) {
     i32 nfw = compile_set(clang, buf_cstr(&base), buf_cstr(&base), objdir, "fw_", &fw, &objs, blame,
                           sizeof blame);
     i32 nap = nfw < 0 ? -1
-                      : compile_set(clang, buf_cstr(&base), buf_cstr(&base), objdir, "app_", &appset,
-                                    &objs, blame, sizeof blame);
+                      : compile_set(clang, buf_cstr(&base), buf_cstr(&base), objdir, "app_",
+                                    &appset, &objs, blame, sizeof blame);
     if (nfw >= 0 && nap >= 0) {
       Buf cmd;
       buf_init(&cmd, nullptr, 4096);
@@ -1562,8 +1688,7 @@ static bool build_wasm(Config *c, bool release, const char *outpath) {
         info("the browser half did not link; run with WEBC_VERBOSE=1 for the command");
       buf_free(&log);
       buf_free(&cmd);
-      if (ok && trace_on())
-        info("wasm: %d framework + %d app object(s) compiled", nfw, nap);
+      if (ok && trace_on()) info("wasm: %d framework + %d app object(s) compiled", nfw, nap);
     }
     buf_free(&objs);
   }
@@ -1578,8 +1703,10 @@ static bool build_wasm(Config *c, bool release, const char *outpath) {
     Buf cmd;
     buf_init(&cmd, nullptr, 4096);
     buf_printf(&cmd, "%s %s", clang, buf_cstr(&base));
-    for (i32 i = 0; i < fw.n; i++) buf_printf(&cmd, " %s", fw.paths[i]);
-    for (i32 i = 0; i < appset.n; i++) buf_printf(&cmd, " %s", appset.paths[i]);
+    for (i32 i = 0; i < fw.n; i++)
+      buf_printf(&cmd, " %s", fw.paths[i]);
+    for (i32 i = 0; i < appset.n; i++)
+      buf_printf(&cmd, " %s", appset.paths[i]);
     buf_printf(&cmd, " -o %s.wasm -Wl,--gc-sections -Wl,--strip-debug %s", stem, WASM_EXPORTS);
     Buf log;
     buf_init(&log, nullptr, 4096);
@@ -1693,7 +1820,8 @@ static const char *TEMPLATE_SERVER_TEST =
     "TEST(a_form_post_creates_a_row) {\n"
     "  const char *form = \"title=write+the+model\";\n"
     "  Response r = webc_test_request_ex(\"POST\", \"/todos\",\n"
-    "                                    \"Content-Type: application/x-www-form-urlencoded\", form,\n"
+    "                                    \"Content-Type: application/x-www-form-urlencoded\", "
+    "form,\n"
     "                                    strlen(form));\n"
     "  ASSERT_EQ(r.status, 303);\n"
     "\n"
@@ -1978,7 +2106,8 @@ static const char *TEMPLATE_FULL_TEST =
     "\n"
     "  const char *json = \"{\\\"body\\\":\\\"hi\\\"}\";\n"
     "  Response ok = webc_test_request_ex(\"POST\", \"/api/notes\",\n"
-    "                                     \"Content-Type: application/json\", json, (i32)strlen(json));\n"
+    "                                     \"Content-Type: application/json\", json, "
+    "(i32)strlen(json));\n"
     "  ASSERT_EQ(ok.status, 201);\n"
     "  ASSERT_JSON(ok, \"body\", \"hi\");\n"
     "}\n"
@@ -2002,7 +2131,8 @@ static const char *TEMPLATE_FULL_TEST =
     "TEST(a_bad_value_is_the_page_again_with_the_sentence_on_it) {\n"
     "  const char *body = \"body=\";\n"
     "  Response r = webc_test_request_ex(\"POST\", \"/api/notes\",\n"
-    "                                   \"Content-Type: application/x-www-form-urlencoded\", body,\n"
+    "                                   \"Content-Type: application/x-www-form-urlencoded\", "
+    "body,\n"
     "                                   (i32)strlen(body));\n"
     "  ASSERT_EQ(r.status, 422);                          // a page, not a JSON error\n"
     "  ASSERT_HTML_TEXT(r, \"main form .field-err\", \"required\");\n"
@@ -2115,7 +2245,8 @@ static int cmd_new_tpl(const char *dir, Template tpl) {
     buf_reset(&src);
     snprintf(p, sizeof p, "%s/webc.json", root);
     buf_printf(&src,
-               "{\n  \"name\": \"%s\",\n  \"version\": \"" APP_VERSION_DEFAULT "\",\n  \"mode\": \"web\",\n"
+               "{\n  \"name\": \"%s\",\n  \"version\": \"" APP_VERSION_DEFAULT
+               "\",\n  \"mode\": \"web\",\n"
                "  \"target\": \"wasm\",\n  \"client\": [\"src/main.c\"],\n"
                "  \"dev\": { \"port\": 9999 }\n}\n",
                name);
@@ -2243,39 +2374,38 @@ static int cmd_new_tpl(const char *dir, Template tpl) {
   // A real minimal stylesheet, not a one-liner: a scaffold whose CSS is a stub ships an
   // app that renders unstyled, and every gate passes with it (spec 2.7). `webc check`
   // warns while a served stylesheet is below the threshold or still the old stub.
-  write_file(
-      p,
-      "/* A minimal starting point: reset, type scale, layout, focus. Replace it with the\n"
-      "   app's own — `webc check` warns while this stays a stub. */\n"
-      "*, *::before, *::after { box-sizing: border-box; }\n"
-      "* { margin: 0; }\n"
-      "html { -webkit-text-size-adjust: 100%; }\n"
-      "body {\n"
-      "  font: 16px/1.5 system-ui, sans-serif;\n"
-      "  color: #1a1a1a;\n"
-      "  background: #fff;\n"
-      "  margin: 0 auto;\n"
-      "  max-width: 48rem;\n"
-      "  padding: 2rem 1rem;\n"
-      "}\n"
-      "h1, h2, h3 { line-height: 1.2; margin: 1.5rem 0 0.5rem; font-weight: 600; }\n"
-      "h1 { font-size: 2rem; }\n"
-      "h2 { font-size: 1.5rem; }\n"
-      "h3 { font-size: 1.17rem; }\n"
-      "p { margin: 0 0 1rem; }\n"
-      "a { color: #06c; }\n"
-      "a:hover { text-decoration: underline; }\n"
-      "button, input, select, textarea { font: inherit; color: inherit; }\n"
-      "button {\n"
-      "  cursor: pointer;\n"
-      "  padding: 0.4rem 0.9rem;\n"
-      "  border: 1px solid #999;\n"
-      "  border-radius: 6px;\n"
-      "  background: #f5f5f5;\n"
-      "}\n"
-      "button:hover { background: #eaeaea; }\n"
-      ":focus-visible { outline: 2px solid #06c; outline-offset: 2px; }\n"
-      "[hidden] { display: none !important; }\n");
+  write_file(p,
+             "/* A minimal starting point: reset, type scale, layout, focus. Replace it with the\n"
+             "   app's own — `webc check` warns while this stays a stub. */\n"
+             "*, *::before, *::after { box-sizing: border-box; }\n"
+             "* { margin: 0; }\n"
+             "html { -webkit-text-size-adjust: 100%; }\n"
+             "body {\n"
+             "  font: 16px/1.5 system-ui, sans-serif;\n"
+             "  color: #1a1a1a;\n"
+             "  background: #fff;\n"
+             "  margin: 0 auto;\n"
+             "  max-width: 48rem;\n"
+             "  padding: 2rem 1rem;\n"
+             "}\n"
+             "h1, h2, h3 { line-height: 1.2; margin: 1.5rem 0 0.5rem; font-weight: 600; }\n"
+             "h1 { font-size: 2rem; }\n"
+             "h2 { font-size: 1.5rem; }\n"
+             "h3 { font-size: 1.17rem; }\n"
+             "p { margin: 0 0 1rem; }\n"
+             "a { color: #06c; }\n"
+             "a:hover { text-decoration: underline; }\n"
+             "button, input, select, textarea { font: inherit; color: inherit; }\n"
+             "button {\n"
+             "  cursor: pointer;\n"
+             "  padding: 0.4rem 0.9rem;\n"
+             "  border: 1px solid #999;\n"
+             "  border-radius: 6px;\n"
+             "  background: #f5f5f5;\n"
+             "}\n"
+             "button:hover { background: #eaeaea; }\n"
+             ":focus-visible { outline: 2px solid #06c; outline-offset: 2px; }\n"
+             "[hidden] { display: none !important; }\n");
 
   // `.webc/` is this app's build output; `compile_commands.json` is the language
   // server's, for clangd to read so it agrees with `webc build` instead of guessing
@@ -2285,65 +2415,66 @@ static int cmd_new_tpl(const char *dir, Template tpl) {
   snprintf(p, sizeof p, "%s/README.md", root);
   Buf rd;
   buf_init(&rd, nullptr, 512);
-  buf_printf(&rd,
-             "# %s\n\nA WebC app.\n\n```sh\nwebc dev      # build + run + reload\n"
-             "webc build    # produce .webc/app.wasm\nwebc test     # run the tests\n```\n"
-             "\nA browser half that calls a public API should name its origin in webc.json,\n"
-             "so `webc dev` allows it through the Content-Security-Policy:\n\n"
-             "```json\n\"dev\": { \"port\": 9999, \"connect\": [\"https://api.example.com\"] }\n```\n",
-             name);
+  buf_printf(
+      &rd,
+      "# %s\n\nA WebC app.\n\n```sh\nwebc dev      # build + run + reload\n"
+      "webc build    # produce .webc/app.wasm\nwebc test     # run the tests\n```\n"
+      "\nA browser half that calls a public API should name its origin in webc.json,\n"
+      "so `webc dev` allows it through the Content-Security-Policy:\n\n"
+      "```json\n\"dev\": { \"port\": 9999, \"connect\": [\"https://api.example.com\"] }\n```\n",
+      name);
   write_file(p, buf_cstr(&rd));
   // Every coding agent looks for this file before it writes anything, in every project,
   // whether or not its author installed a skill. Eight lines here are worth more than a
   // page of documentation nobody opens: the four mistakes below are the ones an agent
   // makes by default, and each of them costs a build to discover.
   snprintf(p, sizeof p, "%s/AGENTS.md", root);
-  write_file(p,
-             "# Working in a WebC app\n\n"
-             "C23, one model declaration for the server and the browser. Verify with\n"
-             "`webc check` (build + tests + schema + lint); it exits non-zero. Run it after\n"
-             "every change — a failed build comes back in WebC's words, not the compiler's.\n\n"
-             "- A `shared` source (see webc.json) reaches neither the database nor the\n"
-             "  request: `db_*`, `req`, `path*`, `query`, `body` are server-half names. Put\n"
-             "  them in a `server` source and pass the values in through the view's context.\n"
-             "- One `WEBC_MODEL(...)` gives the struct, the validation, the JSON and the SQL.\n"
-             "  Never write a JSON body, a form parser or a SQL statement by hand.\n"
-             "- No arena, no allocator in app code: `fmt()` builds into the current scope,\n"
-             "  `persist()` is the one escape hatch for a value that outlives it.\n"
-             "- Add a column as a file in `migrations/`; the server applies it at boot, and\n"
-             "  `webc check` compares the models with the tables you will actually have.\n"
-             "- A form control's state is a DOM *property*, not an attribute: `checked(on)`,\n"
-             "  `indeterminate(on)`, and `attr_b(\"selected\", on)` for a boolean attribute.\n"
-             "  `attr(\"checked\", \"checked\")` writes an attribute the browser ignores.\n"
-             "- Children are matched by **position**: give each `if` branch its own element, or\n"
-             "  key the list with `for_each(x, vec, key)` — a placeholder that turns into\n"
-             "  content otherwise keeps the placeholder's node and renders empty.\n"
-             "- A `js()` call from an action runs *before* that action's render; use\n"
-             "  `after_patch()` when the DOM write has to land after it.\n"
-             "- Authored HTML that is not interpolated is a file under `partials/`,\n"
-             "  included by `partial(\"name\")` — head chrome is a file edit, not a C\n"
-             "  string of escaped quotes. `webc check` verifies every name has its file.\n"
-             "- Structured data is `head_ld(ld_blog_posting(...))` from `<webc/ld.h>`;\n"
-             "  `webc lint` refuses the hand-built version, and a field you leave out is\n"
-             "  omitted, never written empty.\n"
-             "- `webc lint` names each retired spelling and what to write instead. Believe\n"
-             "  it: the framework refuses the C you are about to write on purpose.\n"
-             "- Code you own, generated from the app's own models: `webc scaffold Post`\n"
-             "  writes the admin CRUD, `webc scaffold live Post` the SSE room and its\n"
-             "  broadcasting mutations, with tests. Edit what they wrote; they never\n"
-             "  rewrite the model.\n"
-             "- The API boundary is generated too: `webc openapi` writes OpenAPI 3.1 and\n"
-             "  `webc client --ts` a typed fetch client, from the routes and models. If\n"
-             "  the app ships `openapi.json` or `webc.client.ts`, keep them current —\n"
-             "  `--check` (and `webc ci`) fails when they drift.\n"
-             "- Deploying: `webc deploy --pack docker,fly,systemd,caddy,nginx` writes the\n"
-             "  ops files (SSE-aware) beside the binary; `webc ci` writes the workflow\n"
-             "  that runs this file's gate.\n"
-             "- The framework's documentation is here: `.webc/docs/SKILL.md` routes you to one\n"
-             "  file per topic (models, http, views, auth, concurrency, stdlib, traps…). Read\n"
-             "  that before guessing, and never search the framework sources for an answer —\n"
-             "  `webc docs` rewrites this directory if it is missing.\n"
-             "- The full surface is `webc api <name>`; `webc explain` translates a build failure.\n");
+  write_file(
+      p, "# Working in a WebC app\n\n"
+         "C23, one model declaration for the server and the browser. Verify with\n"
+         "`webc check` (build + tests + schema + lint); it exits non-zero. Run it after\n"
+         "every change — a failed build comes back in WebC's words, not the compiler's.\n\n"
+         "- A `shared` source (see webc.json) reaches neither the database nor the\n"
+         "  request: `db_*`, `req`, `path*`, `query`, `body` are server-half names. Put\n"
+         "  them in a `server` source and pass the values in through the view's context.\n"
+         "- One `WEBC_MODEL(...)` gives the struct, the validation, the JSON and the SQL.\n"
+         "  Never write a JSON body, a form parser or a SQL statement by hand.\n"
+         "- No arena, no allocator in app code: `fmt()` builds into the current scope,\n"
+         "  `persist()` is the one escape hatch for a value that outlives it.\n"
+         "- Add a column as a file in `migrations/`; the server applies it at boot, and\n"
+         "  `webc check` compares the models with the tables you will actually have.\n"
+         "- A form control's state is a DOM *property*, not an attribute: `checked(on)`,\n"
+         "  `indeterminate(on)`, and `attr_b(\"selected\", on)` for a boolean attribute.\n"
+         "  `attr(\"checked\", \"checked\")` writes an attribute the browser ignores.\n"
+         "- Children are matched by **position**: give each `if` branch its own element, or\n"
+         "  key the list with `for_each(x, vec, key)` — a placeholder that turns into\n"
+         "  content otherwise keeps the placeholder's node and renders empty.\n"
+         "- A `js()` call from an action runs *before* that action's render; use\n"
+         "  `after_patch()` when the DOM write has to land after it.\n"
+         "- Authored HTML that is not interpolated is a file under `partials/`,\n"
+         "  included by `partial(\"name\")` — head chrome is a file edit, not a C\n"
+         "  string of escaped quotes. `webc check` verifies every name has its file.\n"
+         "- Structured data is `head_ld(ld_blog_posting(...))` from `<webc/ld.h>`;\n"
+         "  `webc lint` refuses the hand-built version, and a field you leave out is\n"
+         "  omitted, never written empty.\n"
+         "- `webc lint` names each retired spelling and what to write instead. Believe\n"
+         "  it: the framework refuses the C you are about to write on purpose.\n"
+         "- Code you own, generated from the app's own models: `webc scaffold Post`\n"
+         "  writes the admin CRUD, `webc scaffold live Post` the SSE room and its\n"
+         "  broadcasting mutations, with tests. Edit what they wrote; they never\n"
+         "  rewrite the model.\n"
+         "- The API boundary is generated too: `webc openapi` writes OpenAPI 3.1 and\n"
+         "  `webc client --ts` a typed fetch client, from the routes and models. If\n"
+         "  the app ships `openapi.json` or `webc.client.ts`, keep them current —\n"
+         "  `--check` (and `webc ci`) fails when they drift.\n"
+         "- Deploying: `webc deploy --pack docker,fly,systemd,caddy,nginx` writes the\n"
+         "  ops files (SSE-aware) beside the binary; `webc ci` writes the workflow\n"
+         "  that runs this file's gate.\n"
+         "- The framework's documentation is here: `.webc/docs/SKILL.md` routes you to one\n"
+         "  file per topic (models, http, views, auth, concurrency, stdlib, traps…). Read\n"
+         "  that before guessing, and never search the framework sources for an answer —\n"
+         "  `webc docs` rewrites this directory if it is missing.\n"
+         "- The full surface is `webc api <name>`; `webc explain` translates a build failure.\n");
   // The documentation goes into the app, because an agent working here should not have to
   // find the framework's sources to answer "what does this name do". It is under `.webc/`,
   // which is gitignored: the toolchain owns it, `webc docs` rewrites it, and a clone gets it
@@ -2362,7 +2493,7 @@ static int cmd_new_tpl(const char *dir, Template tpl) {
 // *which suites are built* and then runs them whole; `--test` narrows by test name through
 // WEBC_TEST_FILTER, which the runner applies. `--list` prints the suites without building them.
 typedef struct TestArgs {
-  bool json; // `--json`: one object, no prose
+  bool json;          // `--json`: one object, no prose
   const char *filter; // `--filter=`: which *suite* (a tests/*_test.c file); the whole file runs
   const char *only;   // `--test=`: which test *name*, in every suite (slow: everything builds)
   bool list;
@@ -2453,7 +2584,8 @@ static int cmd_client_test(void) {
              "%s -std=c23 -g -O0 -Werror=return-type -I %s -I . -I %s "
              "-D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1 %s",
              g_cc, inc, cfg.src, harness);
-  for (i32 i = 0; i < cs.n; i++) buf_printf(&cmd, " %s", cs.paths[i]);
+  for (i32 i = 0; i < cs.n; i++)
+    buf_printf(&cmd, " %s", cs.paths[i]);
   buf_printf(&cmd, " %s -o %s -lpthread -lz -lsqlite3", lib, outbin);
   if (!run_cmd(buf_cstr(&cmd), false)) {
     fprintf(stderr, "webc: could not build the client harness for %d source%s\n", cs.n,
@@ -2486,7 +2618,8 @@ typedef struct TestTally {
 static void tally_suite(const char *output, TestTally *t, Buf *names, bool *first) {
   for (const char *l = output; l && *l;) {
     const char *nl = strchr(l, '\n');
-    while (*l == ' ' || *l == '\t') l++; // the runner indents its result lines
+    while (*l == ' ' || *l == '\t')
+      l++; // the runner indents its result lines
     if (!strncmp(l, "--- PASS:", 9)) {
       t->passed++;
       if (names) {
@@ -2545,8 +2678,10 @@ static int cmd_test(TestArgs ta) {
   // `--filter` names a suite and runs all of it; `--test` narrows by name across suites. One
   // flag for both would make `--filter=nullable` run only the tests whose *name* contained
   // "nullable" — a filter that answers "no tests" for the file you named.
-  if (ta.only) setenv("WEBC_TEST_FILTER", ta.only, 1);
-  else unsetenv("WEBC_TEST_FILTER");
+  if (ta.only)
+    setenv("WEBC_TEST_FILTER", ta.only, 1);
+  else
+    unsetenv("WEBC_TEST_FILTER");
   DIR *d = opendir("tests");
   if (!d) {
     info("no tests/ directory");
@@ -2569,15 +2704,15 @@ static int cmd_test(TestArgs ta) {
   if (cfg.has_sets && cfg.client.n) {
     Sources cs;
     collect_sources_for(&cfg, &cs, TARGET_CLIENT);
-    for (i32 i = 0; i < cs.n && app.n < 240; i++) sources_add(&app, cs.paths[i]);
+    for (i32 i = 0; i < cs.n && app.n < 240; i++)
+      sources_add(&app, cs.paths[i]);
   }
   // An app is a project with a webc.json, a server entry or a browser entry. The
   // framework checkout has src/ but none of those, so `webc test` there tests the
   // framework itself rather than a phantom app. A browser-only app counts: its tests
   // still need its component linked in.
   bool is_app = path_exists("webc.json") || cfg.has_sets ||
-                (cfg.entry[0] && path_exists(cfg.entry)) ||
-                (cfg.web[0] && path_exists(cfg.web));
+                (cfg.entry[0] && path_exists(cfg.entry)) || (cfg.web[0] && path_exists(cfg.web));
   // Sources that did not compile. A file that does not compile used to abort the whole
   // run before any suite was built, so one work-in-progress file took every suite with
   // it — the developer learned nothing about the other twenty. Its object is simply
@@ -2634,7 +2769,8 @@ static int cmd_test(TestArgs ta) {
             // a webc.json set spells its paths "./src/x.c"; the message names the file the
             // way the developer does, and the way the shell's tab-completion does
             const char *p = app.paths[i];
-            while (p[0] == '.' && p[1] == '/') p += 2;
+            while (p[0] == '.' && p[1] == '/')
+              p += 2;
             bad_src[nbad_src++] = p;
           }
           continue;
@@ -2727,8 +2863,8 @@ static int cmd_test(TestArgs ta) {
         // "your flags are wrong" and "your flags are missing" look identical in a wall of
         // clang output; when the project sets cflags, say they were applied.
         if (cfg.cflags[0] || cfg.ldflags[0])
-          fprintf(stderr, "      (the project's cflags/ldflags were applied: %s%s%s)\n",
-                  cfg.cflags, cfg.cflags[0] && cfg.ldflags[0] ? " " : "", cfg.ldflags);
+          fprintf(stderr, "      (the project's cflags/ldflags were applied: %s%s%s)\n", cfg.cflags,
+                  cfg.cflags[0] && cfg.ldflags[0] ? " " : "", cfg.ldflags);
       }
       continue;
     }
@@ -2750,8 +2886,8 @@ static int cmd_test(TestArgs ta) {
         buf_init(&items, nullptr, 4096);
         bool first_item = true;
         tally_suite(text ? text : "", &t, &items, &first_item);
-        buf_printf(json_suites, ",\"passed\":%d,\"failed\":%d,\"skipped\":%d,\"tests\":[%s],", t.passed,
-                   t.failed, t.skipped, buf_cstr(&items));
+        buf_printf(json_suites, ",\"passed\":%d,\"failed\":%d,\"skipped\":%d,\"tests\":[%s],",
+                   t.passed, t.failed, t.skipped, buf_cstr(&items));
         buf_free(&items);
       }
       buf_puts(json_suites, "\"output\":");
@@ -2789,11 +2925,24 @@ static int cmd_test(TestArgs ta) {
 
   // the JS suites run the real command stream (and, for start_batch, a real wasm module)
   // through the real bridge
-  const char *js_suites[] = {"bridge_test.js", "start_batch_test.js", "check_wiring_test.js",
-                             "scaffold_check_test.js", "deploy_pack_test.js", "openapi_test.js",
-                             "client_test.js", "learn_test.js", "fromdb_test.js", "scaffold_live_test.js",
-                             "build_error_test.js", "lint_half_test.js", "openapi_gen_test.js",
-                             "log_spelling_test.js", "lint_json_test.js", "lint_str_init_test.js",
+  const char *js_suites[] = {"bridge_test.js",
+                             "start_batch_test.js",
+                             "check_wiring_test.js",
+                             "scaffold_check_test.js",
+                             "deploy_pack_test.js",
+                             "openapi_test.js",
+                             "client_test.js",
+                             "learn_test.js",
+                             "fromdb_test.js",
+                             "scaffold_live_test.js",
+                             "build_error_test.js",
+                             "lint_half_test.js",
+                             "openapi_gen_test.js",
+                             "log_spelling_test.js",
+                             "lint_json_test.js",
+                             "lint_str_init_test.js",
+                             "lint_reserved_test.js",
+                             "proto_gen_test.js",
                              nullptr};
   for (const char **js = js_suites; *js; js++) {
     char path[128];
@@ -2823,8 +2972,8 @@ static int cmd_test(TestArgs ta) {
     return 1;
   }
   if (ta.json) {
-    printf("{\"tests\":[%s],\"suites\":%d,\"failing\":%d,\"ok\":%s}\n", buf_cstr(&suites_json),
-           ran, failures, failures ? "false" : "true");
+    printf("{\"tests\":[%s],\"suites\":%d,\"failing\":%d,\"ok\":%s}\n", buf_cstr(&suites_json), ran,
+           failures, failures ? "false" : "true");
     buf_free(&suites_json);
     return failures ? 1 : 0;
   }
@@ -2832,7 +2981,6 @@ static int cmd_test(TestArgs ta) {
   if (ta.macros && cmd_macros() != 0) failures++;
   return failures ? 1 : 0;
 }
-
 
 // ---------------------------------------------------------------- deploy
 //
@@ -2906,8 +3054,7 @@ static int cmd_deploy(int argc, char **argv) {
   snprintf(run, sizeof run, "%s/run", out);
   Buf r;
   buf_init(&r, nullptr, 512);
-  buf_printf(&r, "#!/bin/sh\n# start %s; every setting is an environment variable\n",
-             c.name);
+  buf_printf(&r, "#!/bin/sh\n# start %s; every setting is an environment variable\n", c.name);
   buf_printf(&r, "exec ./%s \"$@\"\n", c.name);
   write_file(run, buf_cstr(&r));
   char chmod_cmd[1500];
@@ -2918,9 +3065,10 @@ static int cmd_deploy(int argc, char **argv) {
 
   if (tar) {
     char tarcmd[1600];
-    snprintf(tarcmd, sizeof tarcmd, "tar czf %s/%s-%s.tar.gz -C %s %s %s.manifest.json run",
-             out, c.name, c.version, out, c.name, c.name);
-    if (system(tarcmd) != 0) fprintf(stderr, "webc: tar failed (the artifacts are still in %s)\n", out);
+    snprintf(tarcmd, sizeof tarcmd, "tar czf %s/%s-%s.tar.gz -C %s %s %s.manifest.json run", out,
+             c.name, c.version, out, c.name, c.name);
+    if (system(tarcmd) != 0)
+      fprintf(stderr, "webc: tar failed (the artifacts are still in %s)\n", out);
   }
   info("deployed %s (%s)", dest, target ? target : "this machine");
   if (g_pack[0]) deploy_packs(&c, out);
@@ -2955,22 +3103,22 @@ static void pack_write(const PackCtx *p, const char *file, const char *body) {
 static void pack_docker(const PackCtx *p) {
   Buf b;
   buf_init(&b, nullptr, 2048);
-  buf_printf(&b, "# Written by `webc deploy --pack docker`. Edit freely: this file is the app's.\n");
-  buf_puts(&b,
-           "# The base is an ARG, not a choice: a base image is a promise about someone\n"
-           "# else's machine, and this file runs the binary this repo built. A musl build\n"
-           "# (`--target linux-x86_64`) is at home on alpine; the default matches glibc.\n"
-           "ARG BASE=debian:bookworm-slim\n"
-           "FROM ${BASE}\n"
-           "WORKDIR /app\n");
+  buf_printf(&b,
+             "# Written by `webc deploy --pack docker`. Edit freely: this file is the app's.\n");
+  buf_puts(&b, "# The base is an ARG, not a choice: a base image is a promise about someone\n"
+               "# else's machine, and this file runs the binary this repo built. A musl build\n"
+               "# (`--target linux-x86_64`) is at home on alpine; the default matches glibc.\n"
+               "ARG BASE=debian:bookworm-slim\n"
+               "FROM ${BASE}\n"
+               "WORKDIR /app\n");
   buf_printf(&b, "COPY %s run %s.manifest.json ./\n", p->name, p->name);
   buf_puts(&b,
            "RUN mkdir -p data            # a sqlite file lives here; nothing else is written\n");
   buf_printf(&b, "ENV WEBC_ADDR=:%d\nEXPOSE %d\n", p->port, p->port);
   buf_printf(&b,
-           "# HEALTHCHECK CMD wget -qO- http://127.0.0.1:%d/health || exit 1\n"
-           "#   (uncomment on a base with a shell; `webc new` ships the /health route)\n",
-           p->port);
+             "# HEALTHCHECK CMD wget -qO- http://127.0.0.1:%d/health || exit 1\n"
+             "#   (uncomment on a base with a shell; `webc new` ships the /health route)\n",
+             p->port);
   buf_puts(&b, "ENTRYPOINT [\"./run\"]\n");
   pack_write(p, "Dockerfile", buf_cstr(&b));
   buf_free(&b);
@@ -2979,28 +3127,27 @@ static void pack_docker(const PackCtx *p) {
 static void pack_fly(const PackCtx *p) {
   Buf b;
   buf_init(&b, nullptr, 1024);
-  buf_printf(&b, "# Written by `webc deploy --pack fly` (run from this directory: `fly deploy`).\n"
-                 "# The region and the scale are the app's to change; the port is the app's own.\n");
+  buf_printf(&b,
+             "# Written by `webc deploy --pack fly` (run from this directory: `fly deploy`).\n"
+             "# The region and the scale are the app's to change; the port is the app's own.\n");
   buf_printf(&b, "app = \"%s\"\nprimary_region = \"ams\"            # change me\n\n", p->name);
   buf_printf(&b, "[env]\nWEBC_ADDR = \":%d\"\n\n", p->port);
   buf_puts(&b, "[build]\ndockerfile = \"Dockerfile\"\n\n");
-  buf_puts(&b,
-           "# A WebC stream (SSE) is a long answer, not a stuck one: min_machines_running\n"
-           "# keeps a room's frames flowing and `suspend` still saves the idle hour. A page\n"
-           "# with no streams can stop machines entirely.\n");
+  buf_puts(&b, "# A WebC stream (SSE) is a long answer, not a stuck one: min_machines_running\n"
+               "# keeps a room's frames flowing and `suspend` still saves the idle hour. A page\n"
+               "# with no streams can stop machines entirely.\n");
   buf_printf(&b,
-           "[[http_service]]\ninternal_port = %d\nforce_https = true\n"
-           "processes = [\"app\"]\nmin_machines_running = 1\n\n",
-           p->port);
-  buf_puts(&b,
-           "# Point the probe at a route the app answers (`/health` is the route every\n"
-           "# `webc new` scaffold ships — the framework itself serves none).\n"
-           "# [[http_service.checks]]\n"
-           "#   interval = \"10s\"\n"
-           "#   timeout = \"2s\"\n"
-           "#   grace_period = \"30s\"\n"
-           "#   method = \"GET\"\n"
-           "#   path = \"/health\"\n");
+             "[[http_service]]\ninternal_port = %d\nforce_https = true\n"
+             "processes = [\"app\"]\nmin_machines_running = 1\n\n",
+             p->port);
+  buf_puts(&b, "# Point the probe at a route the app answers (`/health` is the route every\n"
+               "# `webc new` scaffold ships — the framework itself serves none).\n"
+               "# [[http_service.checks]]\n"
+               "#   interval = \"10s\"\n"
+               "#   timeout = \"2s\"\n"
+               "#   grace_period = \"30s\"\n"
+               "#   method = \"GET\"\n"
+               "#   path = \"/health\"\n");
   pack_write(p, "fly.toml", buf_cstr(&b));
   buf_free(&b);
 }
@@ -3009,18 +3156,18 @@ static void pack_systemd(const PackCtx *p) {
   Buf b;
   buf_init(&b, nullptr, 1024);
   buf_printf(&b,
-           "# Written by `webc deploy --pack systemd`. The unit assumes the deploy's\n"
-           "# files live in /opt/webc/%s (mkdir it, cp dist/* into it), then:\n"
-           "#   systemctl enable --now %s.service\n\n",
-           p->name, p->name);
+             "# Written by `webc deploy --pack systemd`. The unit assumes the deploy's\n"
+             "# files live in /opt/webc/%s (mkdir it, cp dist/* into it), then:\n"
+             "#   systemctl enable --now %s.service\n\n",
+             p->name, p->name);
   buf_printf(&b,
-           "[Unit]\nDescription=%s — a WebC app\n"
-           "Wants=network-online.target\nAfter=network-online.target\n\n",
-           p->name);
+             "[Unit]\nDescription=%s — a WebC app\n"
+             "Wants=network-online.target\nAfter=network-online.target\n\n",
+             p->name);
   buf_printf(&b,
-           "[Service]\nType=simple\nWorkingDirectory=/opt/webc/%s\n"
-           "ExecStart=/opt/webc/%s/%s\n",
-           p->name, p->name, p->name);
+             "[Service]\nType=simple\nWorkingDirectory=/opt/webc/%s\n"
+             "ExecStart=/opt/webc/%s/%s\n",
+             p->name, p->name, p->name);
   buf_printf(&b, "Environment=WEBC_ADDR=:%d\n", p->port);
   buf_puts(&b, "Restart=on-failure\nRestartSec=2\n\n");
   if (p->sqlite_file)
@@ -3028,13 +3175,12 @@ static void pack_systemd(const PackCtx *p) {
                "# a sqlite database is a file in ./data: the sandbox must allow writing it\n"
                "ReadWritePaths=/opt/webc/%s/data\n\n",
                p->name);
-  buf_puts(&b,
-           "# the hardening that costs a static binary nothing\n"
-           "DynamicUser=yes\n"
-           "NoNewPrivileges=yes\n"
-           "ProtectSystem=strict\n"
-           "ProtectHome=yes\n"
-           "PrivateTmp=yes\n");
+  buf_puts(&b, "# the hardening that costs a static binary nothing\n"
+               "DynamicUser=yes\n"
+               "NoNewPrivileges=yes\n"
+               "ProtectSystem=strict\n"
+               "ProtectHome=yes\n"
+               "PrivateTmp=yes\n");
   if (p->port > 0 && p->port < 1024)
     buf_puts(&b, "AmbientCapabilities=CAP_NET_BIND_SERVICE\n"
                  "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\n");
@@ -3048,15 +3194,14 @@ static void pack_systemd(const PackCtx *p) {
 static void pack_caddy(const PackCtx *p) {
   Buf b;
   buf_init(&b, nullptr, 512);
-  buf_puts(&b,
-           "# Written by `webc deploy --pack caddy`. One line is the reason this file\n"
-           "# exists: `flush_interval -1` hands each SSE frame to the socket as it is\n"
-           "# written — Caddy buffers by default, and a live page behind that looks\n"
-           "# dead. Put your domain on the first line.\n");
+  buf_puts(&b, "# Written by `webc deploy --pack caddy`. One line is the reason this file\n"
+               "# exists: `flush_interval -1` hands each SSE frame to the socket as it is\n"
+               "# written — Caddy buffers by default, and a live page behind that looks\n"
+               "# dead. Put your domain on the first line.\n");
   buf_printf(&b,
-           "your-domain.example.com {\n\tencode zstd gzip\n"
-           "\treverse_proxy 127.0.0.1:%d {\n\t\tflush_interval -1\n\t}\n}\n",
-           p->port);
+             "your-domain.example.com {\n\tencode zstd gzip\n"
+             "\treverse_proxy 127.0.0.1:%d {\n\t\tflush_interval -1\n\t}\n}\n",
+             p->port);
   pack_write(p, "Caddyfile.webc", buf_cstr(&b));
   buf_free(&b);
 }
@@ -3064,34 +3209,33 @@ static void pack_caddy(const PackCtx *p) {
 static void pack_nginx(const PackCtx *p) {
   Buf b;
   buf_init(&b, nullptr, 1024);
-  buf_puts(&b,
-           "# Written by `webc deploy --pack nginx`. The three lines that make a WebC\n"
-           "# app happy behind nginx: HTTP/1.1 to the upstream (a stream needs it),\n"
-           "# buffering off (SSE frames leave as they are written), and a read timeout\n"
-           "# in hours, because an open stream is a working page, not a stuck one.\n");
+  buf_puts(&b, "# Written by `webc deploy --pack nginx`. The three lines that make a WebC\n"
+               "# app happy behind nginx: HTTP/1.1 to the upstream (a stream needs it),\n"
+               "# buffering off (SSE frames leave as they are written), and a read timeout\n"
+               "# in hours, because an open stream is a working page, not a stuck one.\n");
   buf_printf(&b,
-           "server {\n    listen 80;\n    server_name your-domain.example.com;\n\n"
-           "    location / {\n"
-           "        proxy_pass http://127.0.0.1:%d;\n"
-           "        proxy_http_version 1.1;\n"
-           "        proxy_set_header Host $host;\n"
-           "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-           "        proxy_set_header X-Forwarded-Proto $scheme;\n\n"
-           "        proxy_buffering off;\n"
-           "        proxy_cache off;\n"
-           "        proxy_read_timeout 24h;\n"
-           "        proxy_send_timeout 24h;\n\n"
-           "        # websockets (res_upgrade): the hop-by-hop headers\n"
-           "        proxy_set_header Upgrade $http_upgrade;\n"
-           "        proxy_set_header Connection $connection_upgrade;\n"
-           "    }\n}\n\n"
-           "# The map the Upgrade lines above need — it belongs in the http {} block,\n"
-           "# not inside a server. Uncomment it there:\n"
-           "# map $http_upgrade $connection_upgrade {\n"
-           "#     default upgrade;\n"
-           "#     ''      close;\n"
-           "# }\n",
-           p->port);
+             "server {\n    listen 80;\n    server_name your-domain.example.com;\n\n"
+             "    location / {\n"
+             "        proxy_pass http://127.0.0.1:%d;\n"
+             "        proxy_http_version 1.1;\n"
+             "        proxy_set_header Host $host;\n"
+             "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+             "        proxy_set_header X-Forwarded-Proto $scheme;\n\n"
+             "        proxy_buffering off;\n"
+             "        proxy_cache off;\n"
+             "        proxy_read_timeout 24h;\n"
+             "        proxy_send_timeout 24h;\n\n"
+             "        # websockets (res_upgrade): the hop-by-hop headers\n"
+             "        proxy_set_header Upgrade $http_upgrade;\n"
+             "        proxy_set_header Connection $connection_upgrade;\n"
+             "    }\n}\n\n"
+             "# The map the Upgrade lines above need — it belongs in the http {} block,\n"
+             "# not inside a server. Uncomment it there:\n"
+             "# map $http_upgrade $connection_upgrade {\n"
+             "#     default upgrade;\n"
+             "#     ''      close;\n"
+             "# }\n",
+             p->port);
   pack_write(p, "nginx-webc.conf", buf_cstr(&b));
   buf_free(&b);
 }
@@ -3103,8 +3247,7 @@ static void deploy_packs(const Config *c, const char *out) {
   p.out = out;
   p.port = c->port > 0 ? c->port : 8080;
   p.sqlite_file = strncmp(c->database, "sqlite:", 7) == 0 &&
-                  strstr(c->database, ":memory:") == nullptr &&
-                  strchr(c->database, '/') != nullptr;
+                  strstr(c->database, ":memory:") == nullptr && strchr(c->database, '/') != nullptr;
 
   bool docker = false;
   char it[256];
@@ -3144,15 +3287,17 @@ static void deploy_packs(const Config *c, const char *out) {
                "`WEBC_ENV`, `WEBC_DEV` — the manifest lists them).\n\n");
   buf_printf(&d, "This deploy also wrote ops files (edit them; they are the app's):\n\n");
   if (docker)
-    buf_printf(&d, "- `Dockerfile` — the image around the binary. `docker build -t %s . &&\n"
-                      "  docker run -p %d:%d %s`\n",
+    buf_printf(&d,
+               "- `Dockerfile` — the image around the binary. `docker build -t %s . &&\n"
+               "  docker run -p %d:%d %s`\n",
                c->name, p.port, p.port, c->name);
   buf_puts(&d, "- `fly.toml` — fly.io; `fly deploy` from this directory.\n"
-                "- `Caddyfile.webc` / `nginx-webc.conf` — a proxy in front; the SSE lines\n"
-                "  are already the ones a live page needs.\n");
+               "- `Caddyfile.webc` / `nginx-webc.conf` — a proxy in front; the SSE lines\n"
+               "  are already the ones a live page needs.\n");
   buf_printf(&d, "- `%s.service` — systemd; see the comment at the top of the file.\n", c->name);
-  buf_puts(&d, "\nThe healthcheck route is the one every `webc new` scaffold ships (`GET(\"/health\")`\n"
-                "in the app's own sources — the framework serves none), or a route you add.\n");
+  buf_puts(
+      &d, "\nThe healthcheck route is the one every `webc new` scaffold ships (`GET(\"/health\")`\n"
+          "in the app's own sources — the framework serves none), or a route you add.\n");
   pack_write(&p, "DEPLOY.md", buf_cstr(&d));
   buf_free(&d);
 }
@@ -3182,7 +3327,8 @@ static const char CI_GITHUB[] =
     "      - uses: actions/checkout@v4\n"
     "      - name: install webc\n"
     "        run: |\n"
-    "          curl -fsSL https://raw.githubusercontent.com/bumasoft/WebC/$WEBC_REF/scripts/install.sh \\\n"
+    "          curl -fsSL "
+    "https://raw.githubusercontent.com/bumasoft/WebC/$WEBC_REF/scripts/install.sh \\\n"
     "            | sh -s -- --ref $WEBC_REF\n"
     "          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n"
     "%s"
@@ -3212,8 +3358,10 @@ static const char CI_GITLAB[] =
     "  stage: check\n"
     "  image: debian:bookworm-slim\n"
     "  before_script:\n"
-    "    - apt-get update -qq && apt-get install -y -qq curl ca-certificates build-essential pkg-config libsqlite3-dev nodejs\n"
-    "    - curl -fsSL https://raw.githubusercontent.com/bumasoft/WebC/$WEBC_REF/scripts/install.sh | sh -s -- --ref $WEBC_REF\n"
+    "    - apt-get update -qq && apt-get install -y -qq curl ca-certificates build-essential "
+    "pkg-config libsqlite3-dev nodejs\n"
+    "    - curl -fsSL https://raw.githubusercontent.com/bumasoft/WebC/$WEBC_REF/scripts/install.sh "
+    "| sh -s -- --ref $WEBC_REF\n"
     "    - export PATH=\"$HOME/.local/bin:$PATH\"\n"
     "%s"
     "  script:\n"
@@ -3239,10 +3387,14 @@ static int cmd_ci(i32 argc, char **argv) {
   const char *wasi_gh =
       wants_wasm
           ? "      - name: install wasi-sdk (the app has a browser half)\n"
-            "        run: curl -fsSL https://raw.githubusercontent.com/bumasoft/WebC/$WEBC_REF/scripts/install.sh \\\n"
+            "        run: curl -fsSL "
+            "https://raw.githubusercontent.com/bumasoft/WebC/$WEBC_REF/scripts/install.sh \\\n"
             "            | sh -s -- --wasi\n"
           : "";
-  const char *wasi_gl = wants_wasm ? "    - curl -fsSL https://raw.githubusercontent.com/bumasoft/WebC/$WEBC_REF/scripts/install.sh | sh -s -- --wasi\n" : "";
+  const char *wasi_gl = wants_wasm ? "    - curl -fsSL "
+                                     "https://raw.githubusercontent.com/bumasoft/WebC/$WEBC_REF/"
+                                     "scripts/install.sh | sh -s -- --wasi\n"
+                                   : "";
 
   char body[4096];
   snprintf(body, sizeof body, gitlab ? CI_GITLAB : CI_GITHUB, CLI_VERSION,
@@ -3304,15 +3456,15 @@ static void oa_qual_str(const char *quals, const char *name, char *out, size_t c
   if (!p) return;
   p += strlen(pat);
   size_t n = 0;
-  while (*p && *p != '"' && n < cap - 1) out[n++] = *p++;
+  while (*p && *p != '"' && n < cap - 1)
+    out[n++] = *p++;
   out[n] = 0;
 }
 
 static const char *oa_scalar(const char *kind) {
   if (!kind) return nullptr;
-  if (!strcmp(kind, "i8") || !strcmp(kind, "i16") || !strcmp(kind, "i32") ||
-      !strcmp(kind, "i64") || !strcmp(kind, "u8") || !strcmp(kind, "u16") ||
-      !strcmp(kind, "u32") || !strcmp(kind, "u64"))
+  if (!strcmp(kind, "i8") || !strcmp(kind, "i16") || !strcmp(kind, "i32") || !strcmp(kind, "i64") ||
+      !strcmp(kind, "u8") || !strcmp(kind, "u16") || !strcmp(kind, "u32") || !strcmp(kind, "u64"))
     return "integer";
   if (!strcmp(kind, "f32") || !strcmp(kind, "f64")) return "number";
   if (!strcmp(kind, "bool")) return "boolean";
@@ -3369,10 +3521,14 @@ static void oa_prop(WFacts *F, JsonWriter *w, const WFld *f) {
     jw_kv_cstr(w, "type", "array");
     jw_obj_in(w, "items") {
       const char *esc = nullptr;
-      if (!strcmp(el, "Str")) esc = "string";
-      else if (!strcmp(el, "I64") || !strcmp(el, "I32")) esc = "integer";
-      else if (!strcmp(el, "F64")) esc = "number";
-      else if (!strcmp(el, "Bytes")) esc = "string";
+      if (!strcmp(el, "Str"))
+        esc = "string";
+      else if (!strcmp(el, "I64") || !strcmp(el, "I32"))
+        esc = "integer";
+      else if (!strcmp(el, "F64"))
+        esc = "number";
+      else if (!strcmp(el, "Bytes"))
+        esc = "string";
       if (esc) {
         jw_kv_cstr(w, "type", esc);
       } else if (oa_is_model(F, el)) {
@@ -3412,7 +3568,8 @@ static void oa_model(WFacts *F, JsonWriter *w, const WMod *m) {
     if (nreq) {
       jw_key(w, "required");
       jw_arr_begin(w);
-      for (i32 i = 0; i < nreq; i++) jw_cstr(w, req[i]);
+      for (i32 i = 0; i < nreq; i++)
+        jw_cstr(w, req[i]);
       jw_arr_end(w);
     }
   }
@@ -3428,7 +3585,8 @@ static void oa_path(const char *in, char *out, size_t cap, char names[][32], i32
       p++;
       if (*nnames < maxnames) {
         size_t n = 0;
-        while ((isalnum((unsigned char)*p) || *p == '_') && n < 31) names[*nnames][n++] = *p++;
+        while ((isalnum((unsigned char)*p) || *p == '_') && n < 31)
+          names[*nnames][n++] = *p++;
         names[*nnames][n] = 0;
         (*nnames)++;
         if (o + n + 3 >= cap - 1) break;
@@ -3493,8 +3651,8 @@ static int cmd_openapi(i32 argc, char **argv) {
         rs[nrs].end = F->route[k].off;
         break;
       }
-    oa_path(F->route[i].path, rs[nrs].opath, sizeof rs[nrs].opath, rs[nrs].params,
-            &rs[nrs].nparams, 8);
+    oa_path(F->route[i].path, rs[nrs].opath, sizeof rs[nrs].opath, rs[nrs].params, &rs[nrs].nparams,
+            8);
     nrs++;
   }
 
@@ -3522,7 +3680,8 @@ static int cmd_openapi(i32 argc, char **argv) {
         const WRoute *r = rs[m].r;
         char method[16];
         snprintf(method, sizeof method, "%s", r->method);
-        for (char *s = method; *s; s++) *s = (char)tolower((unsigned char)*s);
+        for (char *s = method; *s; s++)
+          *s = (char)tolower((unsigned char)*s);
         if (strcmp(method, "get") && strcmp(method, "post") && strcmp(method, "put") &&
             strcmp(method, "patch") && strcmp(method, "delete"))
           continue; // ANY/HEAD/OPTIONS have no OpenAPI spelling
@@ -3547,7 +3706,9 @@ static int cmd_openapi(i32 argc, char **argv) {
                     !strcmp(cl->name, rs[m].params[pi]))
                   ptype = "integer";
               }
-              jw_obj_in(&w, "schema") { jw_kv_cstr(&w, "type", ptype); }
+              jw_obj_in(&w, "schema") {
+                jw_kv_cstr(&w, "type", ptype);
+              }
               jw_obj_end(&w);
             }
             jw_arr_end(&w);
@@ -3560,8 +3721,7 @@ static int cmd_openapi(i32 argc, char **argv) {
           bool html = r->view != nullptr;
           for (i32 ci = 0; ci < F->ncall; ci++) {
             const WCall *cl = &F->call[ci];
-            if (cl->file != r->file || cl->call_off < r->off || cl->call_off >= rs[m].end)
-              continue;
+            if (cl->file != r->file || cl->call_off < r->off || cl->call_off >= rs[m].end) continue;
             if ((!strcmp(cl->macro, "body") || !strcmp(cl->macro, "body_try")) && cl->name[0]) {
               body_model = cl->name;
               body_kind = 0;
@@ -3572,18 +3732,17 @@ static int cmd_openapi(i32 argc, char **argv) {
               body_model = cl->name;
               body_kind = 2;
             }
-            if ((!strcmp(cl->macro, "json") || !strcmp(cl->macro, "json_list")) &&
-                nresp < 16 && cl->status)
+            if ((!strcmp(cl->macro, "json") || !strcmp(cl->macro, "json_list")) && nresp < 16 &&
+                cl->status)
               resp[nresp++] = cl;
             if (!strcmp(cl->macro, "page") || !strcmp(cl->macro, "render")) html = true;
           }
           if (body_model) {
             jw_obj_in(&w, "requestBody") {
               jw_kv_cstr(&w, "description",
-                        "parsed and validated — a 422 names the field that failed");
+                         "parsed and validated — a 422 names the field that failed");
               jw_obj_in(&w, "content") {
-                if (body_kind != 2)
-                  jw_obj_in(&w, "application/json") {
+                if (body_kind != 2) jw_obj_in(&w, "application/json") {
                     jw_obj_in(&w, "schema") {
                       if (oa_is_model(F, body_model))
                         jw_kv_cstr(&w, "$ref", fmt_s("#/components/schemas/%s", body_model).p);
@@ -3591,8 +3750,7 @@ static int cmd_openapi(i32 argc, char **argv) {
                         jw_kv_cstr(&w, "type", "object");
                     }
                   }
-                if (body_kind != 1)
-                  jw_obj_in(&w, "application/x-www-form-urlencoded") {
+                if (body_kind != 1) jw_obj_in(&w, "application/x-www-form-urlencoded") {
                     jw_obj_in(&w, "schema") {
                       if (oa_is_model(F, body_model))
                         jw_kv_cstr(&w, "$ref", fmt_s("#/components/schemas/%s", body_model).p);
@@ -3609,7 +3767,9 @@ static int cmd_openapi(i32 argc, char **argv) {
             // a handler the index cannot read a shape from (res_text, a stream) still
             // needs one entry: an empty responses object is not a document a
             // generator will accept
-            jw_obj_in(&w, "default") { jw_kv_cstr(&w, "description", ""); }
+            jw_obj_in(&w, "default") {
+              jw_kv_cstr(&w, "description", "");
+            }
           }
           // One entry per status, however many json() calls answer it: a route with two
           // `json(200, …)` branches (the document branch and the user branch) emitted
@@ -3632,7 +3792,8 @@ static int cmd_openapi(i32 argc, char **argv) {
             for (i32 k = 0; k < nresp; k++) {
               if (resp[k]->status != cl->status) continue;
               if (resp[k]->list) any_list = true;
-              if (!model && resp[k]->name[0] && oa_is_model(F, resp[k]->name)) model = resp[k]->name;
+              if (!model && resp[k]->name[0] && oa_is_model(F, resp[k]->name))
+                model = resp[k]->name;
             }
             char sk[8];
             snprintf(sk, sizeof sk, "%d", cl->status);
@@ -3641,9 +3802,10 @@ static int cmd_openapi(i32 argc, char **argv) {
               jw_obj_in(&w, "content") {
                 // a route that answers both a page and JSON at 200 carries both shapes
                 // under the one status — content negotiation, the OpenAPI way
-                if (html && cl->status == 200)
-                  jw_obj_in(&w, "text/html") {
-                    jw_obj_in(&w, "schema") { jw_kv_cstr(&w, "type", "string"); }
+                if (html && cl->status == 200) jw_obj_in(&w, "text/html") {
+                    jw_obj_in(&w, "schema") {
+                      jw_kv_cstr(&w, "type", "string");
+                    }
                   }
                 jw_obj_in(&w, "application/json") {
                   jw_obj_in(&w, "schema") {
@@ -3660,7 +3822,7 @@ static int cmd_openapi(i32 argc, char **argv) {
                     } else {
                       jw_kv_cstr(&w, "type", "object");
                       jw_kv_cstr(&w, "description",
-                                "already-built JSON — the shape lives in the handler");
+                                 "already-built JSON — the shape lives in the handler");
                     }
                   }
                 }
@@ -3671,17 +3833,22 @@ static int cmd_openapi(i32 argc, char **argv) {
             jw_obj_in(&w, "200") {
               jw_kv_cstr(&w, "description", "the page, server-rendered");
               jw_obj_in(&w, "content") {
-                jw_obj_in(&w, "text/html") { jw_obj_in(&w, "schema") { jw_kv_cstr(&w, "type", "string"); } }
+                jw_obj_in(&w, "text/html") {
+                  jw_obj_in(&w, "schema") {
+                    jw_kv_cstr(&w, "type", "string");
+                  }
+                }
               }
             }
           }
           if (body_model && !json422) {
             jw_obj_in(&w, "422") {
-              jw_kv_cstr(&w, "description",
-                      "invalid input — the field that failed, by name");
+              jw_kv_cstr(&w, "description", "invalid input — the field that failed, by name");
               jw_obj_in(&w, "content") {
                 jw_obj_in(&w, "application/json") {
-                  jw_obj_in(&w, "schema") { jw_kv_cstr(&w, "$ref", "#/components/schemas/WebcError"); }
+                  jw_obj_in(&w, "schema") {
+                    jw_kv_cstr(&w, "$ref", "#/components/schemas/WebcError");
+                  }
                 }
               }
             }
@@ -3700,8 +3867,9 @@ static int cmd_openapi(i32 argc, char **argv) {
   i32 nschemas = 0;
   for (i32 i = 0; i < F->nmod; i++) {
     const WMod *m = &F->mod[i];
-    if (m->internal) continue; // WEBC_MODEL_INTERNAL: a request body, not a table — still
-                              // worth a schema, but it never reaches the wire alone
+    if (m->internal)
+      continue; // WEBC_MODEL_INTERNAL: a request body, not a table — still
+                // worth a schema, but it never reaches the wire alone
     if (host >= 0 && facts_proj_of(F, m->file) != host) continue;
     oa_model(F, &w, m);
     nschemas++;
@@ -3726,9 +3894,9 @@ static int cmd_openapi(i32 argc, char **argv) {
     jw_obj_end(&w);
   }
   nschemas++;
-  jw_obj_end(&w);   // schemas
-  jw_obj_end(&w);   // components
-  jw_obj_end(&w);   // document
+  jw_obj_end(&w); // schemas
+  jw_obj_end(&w); // components
+  jw_obj_end(&w); // document
   str doc = jw_finish(&w);
 
   if (check) {
@@ -3785,8 +3953,7 @@ static void ts_model_types(WFacts *F, Buf *b, const WMod *m) {
   for (i32 i = 0; i < m->nf; i++) {
     if (oa_qual_has(m->f[i].quals, ".no_json")) continue;
     const char *t = ts_type(F, m->f[i].kind);
-    if (!strncmp(m->f[i].kind, "Vec", 3) && m->f[i].kind[3] &&
-        oa_is_model(F, m->f[i].kind + 3))
+    if (!strncmp(m->f[i].kind, "Vec", 3) && m->f[i].kind[3] && oa_is_model(F, m->f[i].kind + 3))
       buf_printf(&*b, "  %s: %s[];\n", m->f[i].name, m->f[i].kind + 3);
     else if (!t)
       buf_printf(&*b, "  %s: %s;\n", m->f[i].name, m->f[i].kind);
@@ -3799,11 +3966,10 @@ static void ts_model_types(WFacts *F, Buf *b, const WMod *m) {
   buf_printf(&*b, "export interface %sInput {\n", m->name);
   for (i32 i = 0; i < m->nf; i++) {
     if (m->f[i].pk || oa_qual_has(m->f[i].quals, ".no_json")) continue;
-    bool req = (m->f[i].required || m->f[i].not_null) &&
-               !oa_qual_has(m->f[i].quals, ".null") && !m->f[i].pk;
+    bool req = (m->f[i].required || m->f[i].not_null) && !oa_qual_has(m->f[i].quals, ".null") &&
+               !m->f[i].pk;
     const char *t = ts_type(F, m->f[i].kind);
-    if (!strncmp(m->f[i].kind, "Vec", 3) && m->f[i].kind[3] &&
-        oa_is_model(F, m->f[i].kind + 3))
+    if (!strncmp(m->f[i].kind, "Vec", 3) && m->f[i].kind[3] && oa_is_model(F, m->f[i].kind + 3))
       buf_printf(&*b, "  %s%s: %s[];\n", m->f[i].name, req ? "" : "?", m->f[i].kind + 3);
     else if (!t)
       buf_printf(&*b, "  %s%s: %s;\n", m->f[i].name, req ? "" : "?", m->f[i].kind);
@@ -3816,17 +3982,19 @@ static void ts_model_types(WFacts *F, Buf *b, const WMod *m) {
 // `/api/notes/:id/delete` -> "Notes" (the model-named segment, singularised only
 // when the model says so) — the readable half of a generated name, mechanical
 // about it: no segment is dropped or rewritten unless a model backs the rewrite
-static void ts_path_name(WFacts *F, const char *path, char *out, size_t cap,
-                         char params[][32], i32 nparams) {
+static void ts_path_name(WFacts *F, const char *path, char *out, size_t cap, char params[][32],
+                         i32 nparams) {
   size_t o = 0;
   out[0] = 0;
   const char *p = path;
   bool first = true, dropped_api = false;
   while (*p) {
-    while (*p == '/') p++;
+    while (*p == '/')
+      p++;
     if (!*p) break;
     const char *e = p;
-    while (*e && *e != '/') e++;
+    while (*e && *e != '/')
+      e++;
     size_t n = (size_t)(e - p);
     if (*p == ':') {
       p = e;
@@ -3926,7 +4094,8 @@ static int cmd_client(i32 argc, char **argv) {
         p++;
         size_t n = 0;
         char name[32] = {0};
-        while ((isalnum((unsigned char)*p) || *p == '_') && n < 31) name[n++] = *p++;
+        while ((isalnum((unsigned char)*p) || *p == '_') && n < 31)
+          name[n++] = *p++;
         if (rs[nrs].nparams < 8) snprintf(rs[nrs].params[rs[nrs].nparams++], 32, "%s", name);
         o += (size_t)snprintf(rs[nrs].opath + o, sizeof rs[nrs].opath - o, "${%s}", name);
       } else {
@@ -3947,20 +4116,21 @@ static int cmd_client(i32 argc, char **argv) {
              "// server sends, not what a style guide wishes it sent.\n\n",
              out);
   buf_printf(&b, "const BASE = (globalThis.WEBC_API_BASE as string | undefined) ?? \"\";\n\n");
-  buf_printf(&b,
-             "async function req<T>(method: string, path: string, body?: unknown): Promise<T> {\n"
-             "  const res = await fetch(BASE + path, {\n"
-             "    method,\n"
-             "    headers: body === undefined ? undefined : { \"content-type\": \"application/json\" },\n"
-             "    body: body === undefined ? undefined : JSON.stringify(body),\n"
-             "  });\n"
-             "  if (!res.ok) {\n"
-             "    const e = await res.json().catch(() => ({ message: res.statusText }));\n"
-             "    throw new Error(\x60${method} ${path}: ${res.status} ${e.message ?? \"\"}`);\n"
-             "  }\n"
-             "  if (res.status === 204) return undefined as T;\n"
-             "  return (await res.json()) as T;\n"
-             "}\n\n");
+  buf_printf(
+      &b,
+      "async function req<T>(method: string, path: string, body?: unknown): Promise<T> {\n"
+      "  const res = await fetch(BASE + path, {\n"
+      "    method,\n"
+      "    headers: body === undefined ? undefined : { \"content-type\": \"application/json\" },\n"
+      "    body: body === undefined ? undefined : JSON.stringify(body),\n"
+      "  });\n"
+      "  if (!res.ok) {\n"
+      "    const e = await res.json().catch(() => ({ message: res.statusText }));\n"
+      "    throw new Error(\x60${method} ${path}: ${res.status} ${e.message ?? \"\"}`);\n"
+      "  }\n"
+      "  if (res.status === 204) return undefined as T;\n"
+      "  return (await res.json()) as T;\n"
+      "}\n\n");
 
   i32 nschemas = 0;
   for (i32 i = 0; i < F->nmod; i++) {
@@ -3978,7 +4148,8 @@ static int cmd_client(i32 argc, char **argv) {
     const WRoute *r = rs[m].r;
     char method[16];
     snprintf(method, sizeof method, "%s", r->method);
-    for (char *s = method; *s; s++) *s = (char)tolower((unsigned char)*s);
+    for (char *s = method; *s; s++)
+      *s = (char)tolower((unsigned char)*s);
     if (strcmp(method, "get") && strcmp(method, "post") && strcmp(method, "put") &&
         strcmp(method, "patch") && strcmp(method, "delete"))
       continue;
@@ -3987,8 +4158,7 @@ static int cmd_client(i32 argc, char **argv) {
     const WCall *best = nullptr; // the first 2xx json response, openapi's pick too
     for (i32 ci = 0; ci < F->ncall; ci++) {
       const WCall *cl = &F->call[ci];
-      if (cl->file != r->file || cl->call_off < r->off || cl->call_off >= rs[m].end)
-        continue;
+      if (cl->file != r->file || cl->call_off < r->off || cl->call_off >= rs[m].end) continue;
       if ((!strcmp(cl->macro, "body") || !strcmp(cl->macro, "body_try") ||
            !strcmp(cl->macro, "body_json") || !strcmp(cl->macro, "body_form")) &&
           cl->name[0])
@@ -4013,8 +4183,8 @@ static int cmd_client(i32 argc, char **argv) {
       const char *pp = r->path;
       while ((pp = strstr(pp, "/"))) {
         pp++;
-        if (!strncmp(pp, "delete", 6) || !strncmp(pp, "remove", 6) ||
-            !strncmp(pp, "toggle", 6) || !strncmp(pp, "save", 4)) {
+        if (!strncmp(pp, "delete", 6) || !strncmp(pp, "remove", 6) || !strncmp(pp, "toggle", 6) ||
+            !strncmp(pp, "save", 4)) {
           action = true;
           break;
         }
@@ -4026,8 +4196,8 @@ static int cmd_client(i32 argc, char **argv) {
     if (action) {
       struct {
         const char *seg, *verb;
-      } acts[] = {{"delete", "delete"}, {"remove", "delete"}, {"toggle", "toggle"},
-                  {"save", "save"}};
+      } acts[] = {
+          {"delete", "delete"}, {"remove", "delete"}, {"toggle", "toggle"}, {"save", "save"}};
       for (size_t k = 0; k < WC_COUNTOF(acts); k++)
         if (!strcmp(verb, acts[k].verb) || action) {
           char tail[64];
@@ -4055,10 +4225,8 @@ static int cmd_client(i32 argc, char **argv) {
       const char *ptype = "string";
       for (i32 ci = 0; ci < F->ncall; ci++) {
         const WCall *cl = &F->call[ci];
-        if (cl->file != r->file || cl->call_off < r->off || cl->call_off >= rs[m].end)
-          continue;
-        if (!strcmp(cl->macro, "path-i64") && cl->name &&
-            !strcmp(cl->name, rs[m].params[pi]))
+        if (cl->file != r->file || cl->call_off < r->off || cl->call_off >= rs[m].end) continue;
+        if (!strcmp(cl->macro, "path-i64") && cl->name && !strcmp(cl->name, rs[m].params[pi]))
           ptype = "number";
       }
       char one[80];
@@ -4077,16 +4245,16 @@ static int cmd_client(i32 argc, char **argv) {
     char ret[128] = "void";
     if (best) {
       if (best->list)
-        snprintf(ret, sizeof ret, "%s[]", (best->name[0] && oa_is_model(F, best->name))
-                                                ? best->name : "unknown");
+        snprintf(ret, sizeof ret, "%s[]",
+                 (best->name[0] && oa_is_model(F, best->name)) ? best->name : "unknown");
       else if (best->name[0] && oa_is_model(F, best->name))
         snprintf(ret, sizeof ret, "%s", best->name);
       else
         snprintf(ret, sizeof ret, "unknown");
     }
     buf_printf(&b, "  // %s %s\n", r->method, r->path);
-    buf_printf(&b, "  %s: (%s) => req<%s>(\"%s\", \x60%s\x60%s),\n", fname, args, ret,
-               r->method, rs[m].opath, body_model && oa_is_model(F, body_model) ? ", body" : "");
+    buf_printf(&b, "  %s: (%s) => req<%s>(\"%s\", \x60%s\x60%s),\n", fname, args, ret, r->method,
+               rs[m].opath, body_model && oa_is_model(F, body_model) ? ", body" : "");
     nops++;
   }
   buf_printf(&b, "};\n");
@@ -4096,8 +4264,8 @@ static int cmd_client(i32 argc, char **argv) {
     str on_disk = read_file(a, out);
     if (on_disk.n && on_disk.p[on_disk.n - 1] == '\n') on_disk.n--;
     if (!on_disk.p || !str_eq(on_disk, doc)) {
-      fprintf(stderr, "webc: %s is stale — run `webc client --ts --out %s` and commit it\n",
-              out, out);
+      fprintf(stderr, "webc: %s is stale — run `webc client --ts --out %s` and commit it\n", out,
+              out);
       arena_destroy(a);
       return 1;
     }
@@ -4166,7 +4334,8 @@ static int cmd_learn(i32 argc, char **argv) {
     snprintf(to, sizeof to, ".webc/learn/%s", l->slug);
     if (path_exists(to))
       die("%s already exists — delete it to start over (the fix you made goes with "
-          "it)", to);
+          "it)",
+          to);
     copy_tree(from, to, "learn");
     info("wrote %s", to);
     printf("\n  lesson %d — %s\n\n  %s\n\n", n, l->title, l->brief);
@@ -4249,11 +4418,13 @@ static void fromdb_model_name(const char *table, char *out, size_t cap) {
   size_t o = 0;
   const char *p = table;
   while (*p && o < cap - 1) {
-    while (*p == '_') p++;
+    while (*p == '_')
+      p++;
     if (!*p) break;
     out[o++] = (char)toupper((unsigned char)*p);
     p++;
-    while (*p && *p != '_' && o < cap - 1) out[o++] = *p++;
+    while (*p && *p != '_' && o < cap - 1)
+      out[o++] = *p++;
   }
   if (o > 1 && out[o - 1] == 's' && out[o - 2] != 's') out[--o] = 0;
   out[o] = 0;
@@ -4263,7 +4434,8 @@ static void fromdb_model_name(const char *table, char *out, size_t cap) {
 static void fromdb_field(const DbCol *c, char *out, size_t cap) {
   char low[80];
   snprintf(low, sizeof low, "%s", c->type);
-  for (char *s = low; *s; s++) *s = (char)tolower((unsigned char)*s);
+  for (char *s = low; *s; s++)
+    *s = (char)tolower((unsigned char)*s);
   const char *kind = "Text";
   const char *extra = "";
   char maxq[40] = "";
@@ -4345,12 +4517,11 @@ static void fromdb_emit(WDB *db, bool is_sqlite, const char *only, bool write,
     // the primary key is the auto-increment column (MySQL) or a constraint join away
     // (postgres) — best effort, marked in the header, because the output is a file
     // the app edits anyway
-    const char *q =
-        "select table_name, column_name, data_type,"
-        "       coalesce(character_maximum_length, 0) as maxlen, is_nullable"
-        "  from information_schema.columns"
-        " where table_schema = 'public' or table_schema = database()"
-        " order by table_name, ordinal_position";
+    const char *q = "select table_name, column_name, data_type,"
+                    "       coalesce(character_maximum_length, 0) as maxlen, is_nullable"
+                    "  from information_schema.columns"
+                    " where table_schema = 'public' or table_schema = database()"
+                    " order by table_name, ordinal_position";
     WRes r = db_exec_sql(db, q);
     if (r.ok) {
       for (i32 i = 0; i < r.nrows; i++) {
@@ -4373,7 +4544,8 @@ static void fromdb_emit(WDB *db, bool is_sqlite, const char *only, bool write,
         char dt[80];
         snprintf(dt, sizeof dt, "%s", row_get(&r.rows[i], "data_type").s.p);
         i64 maxlen = row_i64(&r.rows[i], "maxlen");
-        if (maxlen > 0) snprintf(c->type, sizeof c->type, "%s(%lld)", dt, (long long)maxlen);
+        if (maxlen > 0)
+          snprintf(c->type, sizeof c->type, "%s(%lld)", dt, (long long)maxlen);
         else
           snprintf(c->type, sizeof c->type, "%s", dt);
         c->notnull = row_str(&r.rows[i], "is_nullable").n == 2 &&
@@ -4388,10 +4560,9 @@ static void fromdb_emit(WDB *db, bool is_sqlite, const char *only, bool write,
 
   Buf h;
   buf_init(&h, a, 16 * 1024);
-  buf_puts(&h,
-           "// generated by `webc model from-db` — the database's own description of\n"
-           "// its tables, as WebC models. This file is the app's: rename a model, fix\n"
-           "// a field, add a qualifier; regenerate only on purpose.\n");
+  buf_puts(&h, "// generated by `webc model from-db` — the database's own description of\n"
+               "// its tables, as WebC models. This file is the app's: rename a model, fix\n"
+               "// a field, add a qualifier; regenerate only on purpose.\n");
   if (!is_sqlite)
     buf_puts(&h,
              "//\n// postgres/MySQL note: the primary key is the auto-increment column where\n"
@@ -4444,8 +4615,8 @@ static void fromdb_emit(WDB *db, bool is_sqlite, const char *only, bool write,
       const char *ct = strstr(ddl, "CREATE TABLE ");
       if (ct && !strstr(ddl, "IF NOT EXISTS")) {
         size_t pre = (size_t)(ct - ddl);
-        snprintf(patched, sizeof patched, "%.*sCREATE TABLE IF NOT EXISTS %s",
-                 (int)pre, ddl, ct + 13);
+        snprintf(patched, sizeof patched, "%.*sCREATE TABLE IF NOT EXISTS %s", (int)pre, ddl,
+                 ct + 13);
       } else {
         snprintf(patched, sizeof patched, "%s", ddl);
       }
@@ -4519,10 +4690,11 @@ static int cmd_get(int argc, char **argv) {
   if (!url) die("usage: webc get [-X METHOD] [-d BODY] URL");
   Arena *a = arena_new(1 << 16);
   WRespC r = {0};
-  WErrRes e = http_do_follow(a, (WClient){.method = method,
-                                          .url = url,
-                                          .body = {(char *)body, body ? strlen(body) : 0},
-                                          .content_type = body ? "application/json" : nullptr},
+  WErrRes e = http_do_follow(a,
+                             (WClient){.method = method,
+                                       .url = url,
+                                       .body = {(char *)body, body ? strlen(body) : 0},
+                                       .content_type = body ? "application/json" : nullptr},
                              5, &r);
   if (!e.ok) {
     fprintf(stderr, "webc: %s\n", e.e.buf);
@@ -4549,7 +4721,9 @@ static const char *wasi_cc(void) {
   return path_exists(path) ? path : nullptr;
 }
 
-static const char *wasi_root(void) { return g_wasi_dir; }
+static const char *wasi_root(void) {
+  return g_wasi_dir;
+}
 
 // read a whole file onto the heap (the macro log): the caller frees it
 static char *read_all(const char *path, i64 *n_out) {
@@ -4698,12 +4872,30 @@ static const char *SMOKE_SRC =
 // Marker names, in file order. `--macros` reports one verdict per construct, so a
 // broken macro is a named line rather than "somewhere in the DSL".
 [[maybe_unused]] static const char *SMOKE_NAMES[] = {
-    "WEBC_MODEL",   "WEBC_VEC_DEFINE", "signal/signal_str", "computed",
-    "effect",       "WPROV_KEY",       "el",                "class_",
-    "attr_c",       "text",            "text_s",            "on",
-    "for_each",     "portal",          "batch",             "provide/use_ctx_or",
-    "GET/POST",     "TRY_BODY",        "PUT/DELETE",        "GET_MW",
-    "body_json",    "body_form",       "use(mw)",           "Mutex/WaitGroup",
+    "WEBC_MODEL",
+    "WEBC_VEC_DEFINE",
+    "signal/signal_str",
+    "computed",
+    "effect",
+    "WPROV_KEY",
+    "el",
+    "class_",
+    "attr_c",
+    "text",
+    "text_s",
+    "on",
+    "for_each",
+    "portal",
+    "batch",
+    "provide/use_ctx_or",
+    "GET/POST",
+    "TRY_BODY",
+    "PUT/DELETE",
+    "GET_MW",
+    "body_json",
+    "body_form",
+    "use(mw)",
+    "Mutex/WaitGroup",
     "Chan(T)",
 };
 
@@ -4767,8 +4959,9 @@ static int cmd_macros(void) {
     Buf cmd;
     buf_init(&cmd, nullptr, 2048);
     if (strcmp(builds[i].target, "wasm") == 0)
-      buf_printf(&cmd, "%s --target=wasm32-wasip1 --sysroot=%s/share/wasi-sysroot "
-                       "-std=c23 -fsyntax-only -DWEBC_NO_TASKS=1 -I %s %s",
+      buf_printf(&cmd,
+                 "%s --target=wasm32-wasip1 --sysroot=%s/share/wasi-sysroot "
+                 "-std=c23 -fsyntax-only -DWEBC_NO_TASKS=1 -I %s %s",
                  builds[i].cc, wasi_root(), inc, src_path);
     else
       buf_printf(&cmd, "%s -std=c23 -fsyntax-only %s -I %s %s", builds[i].cc, builds[i].extra, inc,
@@ -4782,8 +4975,7 @@ static int cmd_macros(void) {
     bool ok = run_cmd(buf_cstr(&cmd), false);
     buf_free(&cmd);
     if (ok) {
-      printf("  ok   %-22s %d constructs\n", builds[i].target,
-             (i32)WC_COUNTOF(SMOKE_NAMES));
+      printf("  ok   %-22s %d constructs\n", builds[i].target, (i32)WC_COUNTOF(SMOKE_NAMES));
       buf_free(&log);
       continue;
     }
@@ -4959,7 +5151,9 @@ static int cmd_migrate(int argc, char **argv) {
     Buf file;
     buf_init(&file, nullptr, 4096);
     buf_printf(&file, "-- generated by `webc migrate diff` from the models; yours to edit.\n");
-    buf_printf(&file, "-- additive only: it never drops or narrows a column. Run `webc migrate` to apply.\n");
+    buf_printf(
+        &file,
+        "-- additive only: it never drops or narrows a column. Run `webc migrate` to apply.\n");
     buf_printf(&file, "%s", sql);
     write_file(path, buf_cstr(&file));
     buf_free(&file);
@@ -4993,14 +5187,14 @@ static int run_boot_hook(const char *env_name, bool seed_reset);
 typedef struct DocRow {
   const char *name;
   bool ok;
-  bool fatal;    // a missing sqlite3 or wasi-sdk is not a problem for every app
+  bool fatal; // a missing sqlite3 or wasi-sdk is not a problem for every app
   char detail[512];
 } DocRow;
 
-static void doc_row(DocRow *rows, i32 *n, const char *name, bool ok, bool fatal,
-                    const char *fmt, ...) __attribute__((format(printf, 6, 7)));
-static void doc_row(DocRow *rows, i32 *n, const char *name, bool ok, bool fatal,
-                    const char *fmt, ...) {
+static void doc_row(DocRow *rows, i32 *n, const char *name, bool ok, bool fatal, const char *fmt,
+                    ...) __attribute__((format(printf, 6, 7)));
+static void doc_row(DocRow *rows, i32 *n, const char *name, bool ok, bool fatal, const char *fmt,
+                    ...) {
   DocRow *r = &rows[(*n)++];
   r->name = name;
   r->ok = ok;
@@ -5028,7 +5222,8 @@ static int cmd_doctor(bool schema_only, bool json) {
     pclose(vp);
   }
   size_t vn = strlen(cver);
-  while (vn && (cver[vn - 1] == '\n' || cver[vn - 1] == '\r')) cver[--vn] = 0;
+  while (vn && (cver[vn - 1] == '\n' || cver[vn - 1] == '\r'))
+    cver[--vn] = 0;
   doc_row(rows, &n, "compiler", have_cc, true, "%s", have_cc ? cver : "MISSING");
   FILE *f = fopen("/tmp/.webc_c23.c", "w");
   fputs("int main(void){ return 0; }\n", f);
@@ -5057,9 +5252,11 @@ static int cmd_doctor(bool schema_only, bool json) {
   snprintf(lib, sizeof lib, "%s/build/libwebc.a", webc_prefix());
   bool have_lib = path_exists(lib);
   doc_row(rows, &n, "library", have_lib, true, "%s",
-          have_lib ? lib
-                   : "MISSING — make in the checkout, or install a release:\n"
-                     "  curl -fsSL https://raw.githubusercontent.com/bumasoft/WebC/main/scripts/install.sh | sh");
+          have_lib
+              ? lib
+              : "MISSING — make in the checkout, or install a release:\n"
+                "  curl -fsSL "
+                "https://raw.githubusercontent.com/bumasoft/WebC/main/scripts/install.sh | sh");
 
   Config c;
   config_load(&c, ".");
@@ -5072,8 +5269,7 @@ static int cmd_doctor(bool schema_only, bool json) {
   // is the browser-only app (`mode: "web"` + a client half): it has no main() on purpose, so
   // there is nothing to miss and the binary it would be is one it never links.
   bool entry_ok = c.has_sets ? (c.server.n > 0 || c.client.n > 0) : path_exists(c.entry);
-  doc_row(rows, &n, "entry", entry_ok || !has_cfg, has_cfg,
-          "%s%s", c.entry[0] ? c.entry : "(none)",
+  doc_row(rows, &n, "entry", entry_ok || !has_cfg, has_cfg, "%s%s", c.entry[0] ? c.entry : "(none)",
           !entry_ok ? " (missing)"
                     : (c.has_sets ? fmt_s(" (file sets: %d server, %d shared, %d client)",
                                           (int)c.server.n, (int)c.shared.n, (int)c.client.n)
@@ -5090,8 +5286,15 @@ static int cmd_doctor(bool schema_only, bool json) {
                     : "a partial initializer is an error "
                       "(cflags \"-Wno-error=missing-field-initializers\" to relax it)");
   }
+  // `tls` is a project key, and the stub library is the default: a doctor that does not say
+  // which build an app got leaves the reader to discover it from an undefined SSL_* symbol.
+  doc_row(rows, &n, "tls", true, false, "%s",
+          c.tls[0]
+              ? c.tls
+              : "off (no project asked; \"tls\": \"openssl\" + make WEBC_TLS=openssl install)");
   doc_row(rows, &n, "database", true, false, "%s", c.database);
-  doc_row(rows, &n, "migrations", true, false, "%s", path_exists(c.migrations) ? "present" : "none");
+  doc_row(rows, &n, "migrations", true, false, "%s",
+          path_exists(c.migrations) ? "present" : "none");
   doc_row(rows, &n, "port", true, false, "%d (dev reload on %d)", c.port, c.dev_port);
 
   for (i32 i = 0; i < n; i++)
@@ -5129,14 +5332,16 @@ static int cmd_doctor(bool schema_only, bool json) {
       printf("  %-10s %s %s\n", rows[i].name, c.name, c.version);
       continue;
     }
-    if (!rows[i].ok && rows[i].fatal) printf("  %-10s %s%s%s\n", rows[i].name, g_r, rows[i].detail, g_x);
-    else if (!rows[i].ok) printf("  %-10s %s\n", rows[i].name, rows[i].detail);
-    else printf("  %-10s %s\n", rows[i].name, rows[i].detail);
+    if (!rows[i].ok && rows[i].fatal)
+      printf("  %-10s %s%s%s\n", rows[i].name, g_r, rows[i].detail, g_x);
+    else if (!rows[i].ok)
+      printf("  %-10s %s\n", rows[i].name, rows[i].detail);
+    else
+      printf("  %-10s %s\n", rows[i].name, rows[i].detail);
   }
   info(problems ? "%d problem(s)" : "no problems found", problems);
   return problems ? 1 : 0;
 }
-
 
 // ---------------------------------------------------------------- size
 //
@@ -5176,20 +5381,34 @@ static void human_size(char *out, size_t cap, i64 n) {
 
 static const char *wasm_section_name(u8 id) {
   switch (id) {
-  case 0: return "custom (names, debug, producers)";
-  case 1: return "type";
-  case 2: return "import";
-  case 3: return "function";
-  case 4: return "table";
-  case 5: return "memory";
-  case 6: return "global";
-  case 7: return "export";
-  case 8: return "start";
-  case 9: return "element";
-  case 10: return "code";
-  case 11: return "data";
-  case 12: return "data count";
-  default: return "other";
+  case 0:
+    return "custom (names, debug, producers)";
+  case 1:
+    return "type";
+  case 2:
+    return "import";
+  case 3:
+    return "function";
+  case 4:
+    return "table";
+  case 5:
+    return "memory";
+  case 6:
+    return "global";
+  case 7:
+    return "export";
+  case 8:
+    return "start";
+  case 9:
+    return "element";
+  case 10:
+    return "code";
+  case 11:
+    return "data";
+  case 12:
+    return "data count";
+  default:
+    return "other";
   }
 }
 
@@ -5228,7 +5447,6 @@ static i32 wasm_sections(const char *path, WasmSection *out, i32 cap) {
   free(buf);
   return k;
 }
-
 
 static int cmp_names(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -5298,7 +5516,8 @@ static int docs_emit(const char *dir) {
     closedir(d);
   }
   printf("  %s\n", dir);
-  printf("    SKILL.md %d references — an agent reads SKILL.md first and follows it to one\n", leaves);
+  printf("    SKILL.md %d references — an agent reads SKILL.md first and follows it to one\n",
+         leaves);
   printf("    leaf per topic; `webc docs <topic>` prints one, `webc docs --list` names them\n");
   return leaves > 0 ? 0 : 1;
 }
@@ -5308,10 +5527,14 @@ static int cmd_docs(i32 argc, char **argv) {
   bool list = false;
   const char *topic = nullptr;
   for (i32 i = 0; i < argc; i++) {
-    if (!strcmp(argv[i], "--emit") && i + 1 < argc) dir = argv[++i];
-    else if (str_has_prefix_c(str_lit(argv[i]), "--emit=")) dir = argv[i] + 7;
-    else if (!strcmp(argv[i], "--list")) list = true;
-    else if (argv[i][0] != '-') topic = argv[i];
+    if (!strcmp(argv[i], "--emit") && i + 1 < argc)
+      dir = argv[++i];
+    else if (str_has_prefix_c(str_lit(argv[i]), "--emit="))
+      dir = argv[i] + 7;
+    else if (!strcmp(argv[i], "--list"))
+      list = true;
+    else if (argv[i][0] != '-')
+      topic = argv[i];
   }
   if (topic) {
     char path[1400];
@@ -5330,7 +5553,8 @@ static int cmd_docs(i32 argc, char **argv) {
         if (strncmp(e->d_name, topic, strlen(topic))) continue;
         char full[1400];
         snprintf(full, sizeof full, "%s/%s", refdir, e->d_name);
-        if (found) printf("  (also: %s)\n", e->d_name);
+        if (found)
+          printf("  (also: %s)\n", e->d_name);
         else {
           f = fopen(full, "rb");
           found = true;
@@ -5344,7 +5568,8 @@ static int cmd_docs(i32 argc, char **argv) {
     }
     char buf[4096];
     size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) fwrite(buf, 1, n, stdout);
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0)
+      fwrite(buf, 1, n, stdout);
     fclose(f);
     return 0;
   }
@@ -5386,8 +5611,10 @@ static int cmd_size(i32 argc, char **argv) {
     if (strcmp(argv[i], "--modules") == 0) {
       const char *check = nullptr;
       for (i32 j = i + 1; j < argc; j++) {
-        if (strcmp(argv[j], "--check") == 0 && j + 1 < argc) check = argv[++j];
-        else if (str_has_prefix_c(str_lit(argv[j]), "--check=")) check = argv[j] + 8;
+        if (strcmp(argv[j], "--check") == 0 && j + 1 < argc)
+          check = argv[++j];
+        else if (str_has_prefix_c(str_lit(argv[j]), "--check="))
+          check = argv[j] + 8;
       }
       return cmd_size_modules(&c, check);
     }
@@ -5416,10 +5643,11 @@ static int cmd_size(i32 argc, char **argv) {
   human_size(d, sizeof d, br);
   human_size(e, sizeof e, bg);
   if (json) {
-    printf("{\"built\":true,\"wasm\":{\"raw\":%lld,\"gz\":%lld},\"bridge\":{\"raw\":%lld,\"gz\":%lld},"
-           "\"wire_gz\":%lld,\"budget\":",
-           (long long)wr, (long long)wg, (long long)br, (long long)bg,
-           (long long)((wg > 0 && bg > 0) ? wg + bg : wg));
+    printf(
+        "{\"built\":true,\"wasm\":{\"raw\":%lld,\"gz\":%lld},\"bridge\":{\"raw\":%lld,\"gz\":%lld},"
+        "\"wire_gz\":%lld,\"budget\":",
+        (long long)wr, (long long)wg, (long long)br, (long long)bg,
+        (long long)((wg > 0 && bg > 0) ? wg + bg : wg));
     if (c.wasm_budget > 0 && wg > 0)
       printf("{\"limit\":%lld,\"over\":%lld,\"ok\":%s}", (long long)c.wasm_budget,
              (long long)(wg > c.wasm_budget ? wg - c.wasm_budget : c.wasm_budget - wg),
@@ -5615,8 +5843,10 @@ static int cmd_routes(bool json) {
   Buf j;
   buf_init(&j, nullptr, 8192);
   i32 n = 0;
-  if (json) buf_puts(&j, "{\"routes\":[");
-  else info("routes declared in %s", "src");
+  if (json)
+    buf_puts(&j, "{\"routes\":[");
+  else
+    info("routes declared in %s", "src");
   for (i32 i = 0; F && i < F->nroute; i++) {
     WRoute *r = &F->route[i];
     i32 pi = facts_proj_of(F, r->file);
@@ -5812,7 +6042,8 @@ static bool quoted_arg(const char *line, const char *call, char *out, size_t cap
   if (*p != '"') return false;
   p++;
   size_t k = 0;
-  while (*p && *p != '"' && k + 1 < cap) out[k++] = *p++;
+  while (*p && *p != '"' && k + 1 < cap)
+    out[k++] = *p++;
   out[k] = 0;
   return k > 0;
 }
@@ -5826,8 +6057,9 @@ static bool name_arg(const char *line, const char *call, char *out, size_t cap) 
   if (!p) return false;
   p += strlen(call);
   size_t k = 0;
-  while (p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_' ||
-               (*p >= '0' && *p <= '9')) &&
+  while (p &&
+         ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_' ||
+          (*p >= '0' && *p <= '9')) &&
          k + 1 < cap)
     out[k++] = *p++;
   out[k] = 0;
@@ -5872,8 +6104,8 @@ typedef struct Wiring {
   // not expand. The hook exists; this pass just cannot see which. Recorded with its file and
   // line so the check can say that instead of "a bind to a name no view declares", which is a
   // false negative about the app when the blindness is the checker's (dx spec 3.28).
-  StrList dynamic;              // "src/view.c:88"
-  bool hook_declared;           // a `// webc:hook <name>` line: the blind spot is covered
+  StrList dynamic;    // "src/view.c:88"
+  bool hook_declared; // a `// webc:hook <name>` line: the blind spot is covered
 } Wiring;
 
 // One bind("name", "event", action) as written — for `webc wires`, which emits the
@@ -5903,7 +6135,8 @@ static void capture_bind(char *buf) {
     const char *a = q4 ? strchr(q4 + 1, ',') : nullptr;
     if (a) {
       a++;
-      while (*a == ' ') a++;
+      while (*a == ' ')
+        a++;
       size_t k = 0;
       while (a[k] && (isalnum((unsigned char)a[k]) || a[k] == '_') && k + 1 < sizeof t.action)
         k++;
@@ -5927,10 +6160,10 @@ static void strip_comment(char *buf) {
       *out++ = *q++;
       continue;
     }
-    if (!inq && q[0] == '/' && q[1] == '/') break;                 // the rest is prose
+    if (!inq && q[0] == '/' && q[1] == '/') break; // the rest is prose
     if (!inq && q[0] == '/' && q[1] == '*') {
       const char *end = strstr(q + 2, "*/");
-      q = end ? end + 2 : q + strlen(q);                           // skip it, keep the code after
+      q = end ? end + 2 : q + strlen(q); // skip it, keep the code after
       continue;
     }
     *out++ = *q++;
@@ -5941,7 +6174,7 @@ static void strip_comment(char *buf) {
 static void wiring_line(Wiring *w, const char *p, i32 line, char *buf) {
   char name[64];
   strip_comment(buf);
-  acts_scan_line(buf, strlen(buf), &w->wired);   // on_click(x) / on(x, …) in a view
+  acts_scan_line(buf, strlen(buf), &w->wired); // on_click(x) / on(x, …) in a view
   if (quoted_arg(buf, "named(", name, sizeof name)) {
     list_add(&w->named, name);
   } else {
@@ -5950,7 +6183,8 @@ static void wiring_line(Wiring *w, const char *p, i32 line, char *buf) {
     const char *nm = strstr(buf, "named(");
     if (nm) {
       const char *a = nm + 6;
-      while (*a == ' ') a++;
+      while (*a == ' ')
+        a++;
       if (*a && *a != '"') {
         char where[96];
         snprintf(where, sizeof where, "%s:%d", p, (int)line);
@@ -6016,12 +6250,13 @@ static void wiring_line(Wiring *w, const char *p, i32 line, char *buf) {
   // action(name) — a definition at the start of a line
   {
     const char *t = buf;
-    while (*t == ' ' || *t == '\t') t++;
+    while (*t == ' ' || *t == '\t')
+      t++;
     if (strncmp(t, "action(", 7) == 0) {
       char act[64];
       size_t k = 0;
-      for (const char *a = t + 7; *a && (isalnum((unsigned char)*a) || *a == '_') &&
-                                  k + 1 < sizeof act; a++)
+      for (const char *a = t + 7;
+           *a && (isalnum((unsigned char)*a) || *a == '_') && k + 1 < sizeof act; a++)
         act[k++] = *a;
       act[k] = 0;
       if (k) list_add(&w->actions, act);
@@ -6042,13 +6277,15 @@ static void wiring_line(Wiring *w, const char *p, i32 line, char *buf) {
     const char *close = nullptr;
     i32 depth = 0;
     for (const char *q = open_p; *q; q++) {
-      if (*q == '"') {   // a quoted argument may hold a paren
+      if (*q == '"') { // a quoted argument may hold a paren
         q++;
-        while (*q && *q != '"') q++;
+        while (*q && *q != '"')
+          q++;
         if (!*q) break;
         continue;
       }
-      if (*q == '(') depth++;
+      if (*q == '(')
+        depth++;
       else if (*q == ')' && --depth == 0) {
         close = q;
         break;
@@ -6057,9 +6294,11 @@ static void wiring_line(Wiring *w, const char *p, i32 line, char *buf) {
     if (!close) continue;
     // walk back over the last argument: [a-zA-Z0-9_] before ) or before a trailing )
     const char *e = close;
-    while (e > call && *(e - 1) == ' ') e--;
+    while (e > call && *(e - 1) == ' ')
+      e--;
     const char *b2 = e;
-    while (b2 > call && (isalnum((unsigned char)b2[-1]) || b2[-1] == '_')) b2--;
+    while (b2 > call && (isalnum((unsigned char)b2[-1]) || b2[-1] == '_'))
+      b2--;
     if (e > b2 && (size_t)(e - b2) < sizeof name) {
       memcpy(name, b2, (size_t)(e - b2));
       name[e - b2] = 0;
@@ -6082,7 +6321,8 @@ static void wiring_line(Wiring *w, const char *p, i32 line, char *buf) {
             list_add(&w->keys, name);
           }
           const char *a = q2 + 1;
-          while (*a == ' ' || *a == ',') a++;
+          while (*a == ' ' || *a == ',')
+            a++;
           char act[64];
           size_t c2 = 0;
           for (; *a && (isalnum((unsigned char)*a) || *a == '_') && c2 + 1 < sizeof act; a++)
@@ -6100,10 +6340,9 @@ static void wiring_line(Wiring *w, const char *p, i32 line, char *buf) {
 // The one modifier plus one key grammar on_key() promises (the bridge matches, the names
 // live in C — so a typo binds nothing, silently; this is where it stops being silent).
 static bool key_spec_ok(const char *spec) {
-  static const char *known[] = {"escape", "enter",   "tab",     "backspace", "space",
-                                "arrowup", "arrowdown", "arrowleft", "arrowright",
-                                "home",    "end",     "pageup",  "pagedown",  "delete",
-                                "insert",  nullptr};
+  static const char *known[] = {
+      "escape",     "enter", "tab", "backspace", "space",    "arrowup", "arrowdown", "arrowleft",
+      "arrowright", "home",  "end", "pageup",    "pagedown", "delete",  "insert",    nullptr};
   char buf[64];
   if (strlen(spec) >= sizeof buf) return false;
   snprintf(buf, sizeof buf, "%s", spec);
@@ -6146,9 +6385,9 @@ static void wiring_app(const char *dir, Wiring *w) {
       continue;
     }
     // .c *and* .h: the documented multi-file pattern puts the wiring in a shared header
-    // (`declare_view(Todos);` once, a named hook beside its view), and a check that reads only the .c
-    // files calls the header's half of the contract missing — the bind then reads as a name
-    // no view declares, which is an error about the app when the check is what is blind.
+    // (`declare_view(Todos);` once, a named hook beside its view), and a check that reads only the
+    // .c files calls the header's half of the contract missing — the bind then reads as a name no
+    // view declares, which is an error about the app when the check is what is blind.
     size_t len = strlen(e->d_name);
     bool is_c = len > 2 && strcmp(e->d_name + len - 2, ".c") == 0;
     bool is_h = len > 2 && strcmp(e->d_name + len - 2, ".h") == 0;
@@ -6170,14 +6409,16 @@ static void wiring_app(const char *dir, Wiring *w) {
       buf[cn] = 0;
       line++;
       const char *t = buf;
-      while (*t == ' ' || *t == '\t') t++;
+      while (*t == ' ' || *t == '\t')
+        t++;
       // `// webc:hook f_sy` declares a hook the pass cannot read: a name that is computed at
       // run time is still a name the app promises, and this is where it says so (dx spec 3.28).
       {
         const char *hk = strstr(buf, "webc:hook");
         if (hk) {
           const char *a = hk + strlen("webc:hook");
-          while (*a == ' ' || *a == ':' || *a == '\t') a++;
+          while (*a == ' ' || *a == ':' || *a == '\t')
+            a++;
           char hn[64];
           size_t k = 0;
           for (; *a && (isalnum((unsigned char)*a) || *a == '_') && k + 1 < sizeof hn; a++)
@@ -6185,7 +6426,8 @@ static void wiring_app(const char *dir, Wiring *w) {
           hn[k] = 0;
           if (k) {
             list_add(&w->named, hn);
-            w->hook_declared = true; // the names a person declared are the ones this pass cannot read
+            w->hook_declared =
+                true; // the names a person declared are the ones this pass cannot read
           }
         }
       }
@@ -6222,8 +6464,7 @@ static void acts_scan_line(const char *l, size_t n, StrList *into) {
       size_t k = i + vl, o = 0;
       while (k + o < n) {
         char c = l[k + o];
-        if (c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9'))
+        if (c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
           o++;
         else
           break;
@@ -6260,16 +6501,21 @@ static void acts_scan_line(const char *l, size_t n, StrList *into) {
         bool inq = false;
         while (k < n) {
           char ch = l[k++];
-          if (ch == '"') inq = !inq;
-          else if (!inq && (ch == ',' || ch == ')')) break;
+          if (ch == '"')
+            inq = !inq;
+          else if (!inq && (ch == ',' || ch == ')'))
+            break;
         }
       }
-      while (k < n && l[k] == ' ') k++;
+      while (k < n && l[k] == ' ')
+        k++;
       size_t o = 0;
       while (k + o < n) {
         char ch = l[k + o];
-        if (isalnum((unsigned char)ch) || ch == '_') o++;
-        else break;
+        if (isalnum((unsigned char)ch) || ch == '_')
+          o++;
+        else
+          break;
       }
       char tmp[64];
       size_t cc = o < sizeof tmp - 1 ? o : sizeof tmp - 1;
@@ -6279,7 +6525,6 @@ static void acts_scan_line(const char *l, size_t n, StrList *into) {
     }
   }
 }
-
 
 // A partial is a file the compiler never sees, so the one failure a build cannot catch — a
 // name with no file behind it — is this walk's job. The route renders, the head splices, and
@@ -6321,14 +6566,17 @@ static void scan_app(const char *dir, Findings *fs, StrList *named, StrList *bou
       const char *m = q + strlen("WEBC_MODEL_ROUTE(");
       char model[48];
       size_t k = 0;
-      while (*m && *m != ',' && k + 1 < sizeof model) model[k++] = *m++;
+      while (*m && *m != ',' && k + 1 < sizeof model)
+        model[k++] = *m++;
       model[k] = 0;
-      while (*m && *m != '"') m++;
+      while (*m && *m != '"')
+        m++;
       if (*m != '"') continue;
       m++;
       char pat[64];
       k = 0;
-      while (*m && *m != '"' && k + 1 < sizeof pat) pat[k++] = *m++;
+      while (*m && *m != '"' && k + 1 < sizeof pat)
+        pat[k++] = *m++;
       pat[k] = 0;
       char *colon = strchr(pat, ':');
       if (!colon) continue;
@@ -6352,7 +6600,8 @@ static void scan_app(const char *dir, Findings *fs, StrList *named, StrList *bou
       // A rule that fires on a comment is a rule people turn off. Prose that mentions an
       // idiom is documentation, not a use of it.
       const char *t = buf;
-      while (*t == ' ' || *t == '\t') t++;
+      while (*t == ' ' || *t == '\t')
+        t++;
       bool comment = strncmp(t, "//", 2) == 0 || strncmp(t, "/*", 2) == 0 || *t == '*';
       if (comment) {
         l = nl ? nl + 1 : l + n;
@@ -6418,9 +6667,9 @@ static bool source_mentions(const char *dir, const char *needle) {
       continue;
     }
     // .c *and* .h: the documented multi-file pattern puts the wiring in a shared header
-    // (`declare_view(Todos);` once, a named hook beside its view), and a check that reads only the .c
-    // files calls the header's half of the contract missing — the bind then reads as a name
-    // no view declares, which is an error about the app when the check is what is blind.
+    // (`declare_view(Todos);` once, a named hook beside its view), and a check that reads only the
+    // .c files calls the header's half of the contract missing — the bind then reads as a name no
+    // view declares, which is an error about the app when the check is what is blind.
     size_t len = strlen(e->d_name);
     bool is_c = len > 2 && strcmp(e->d_name + len - 2, ".c") == 0;
     bool is_h = len > 2 && strcmp(e->d_name + len - 2, ".h") == 0;
@@ -6450,11 +6699,10 @@ static bool class_styled(const StrList *css, const char *cls, const char **ignor
 static void styles_check(const Config *c, const Wiring *w, Findings *fs) {
   // state classes are the app's own vocabulary; the component classes (webc/ui.h) are
   // the framework's — emitted from headers the app's sources never mention by name
-  static const char *ignore[] = {"on",   "sel",  "open", "late", "err",  "error", "ok",
-                                 "hide", "show", "js-only", "even", "odd", "active",
-                                 "seg", "seg-label", "seg-count", "switch", "track",
-                                 "tab", "meter", "meter-top", "meter-value", "meter-track",
-                                 nullptr};
+  static const char *ignore[] = {
+      "on",     "sel",     "open", "late",  "err",       "error",       "ok",          "hide",
+      "show",   "js-only", "even", "odd",   "active",    "seg",         "seg-label",   "seg-count",
+      "switch", "track",   "tab",  "meter", "meter-top", "meter-value", "meter-track", nullptr};
   // the classes the stylesheets know: .name tokens in selector position
   StrList css = {0};
   DIR *d = opendir(c->public_dir);
@@ -6471,10 +6719,8 @@ static void styles_check(const Config *c, const Wiring *w, Findings *fs) {
         // the stub warning (spec 2.7): a stylesheet below the threshold, or the scaffold's
         // old one-liner, means the app renders unstyled — and every gate passes with it.
         // A note, not a failure: a small stylesheet can be a deliberate choice.
-        if (text.n < 512 ||
-            (text.n > 33 && !memcmp(text.p, "body { font: 16px/1.5 system-ui", 33)))
-          finding(fs, false, e->d_name, 0,
-                  "style.css is a stub; the app will render unstyled",
+        if (text.n < 512 || (text.n > 33 && !memcmp(text.p, "body { font: 16px/1.5 system-ui", 33)))
+          finding(fs, false, e->d_name, 0, "style.css is a stub; the app will render unstyled",
                   "write a real stylesheet: reset, type scale, layout, focus states");
         // selector position only: a declaration block's { … } is not names — but an
         // at-rule's { (@media …) holds *selectors*, so a block stack, not a flag: one
@@ -6625,9 +6871,11 @@ static bool sig_name_after(const char *at, char *out, size_t cap) {
   const char *c = strchr(at, ',');
   if (!c) return false;
   c++;
-  while (*c == ' ' || *c == '\t') c++;
+  while (*c == ' ' || *c == '\t')
+    c++;
   size_t k = 0;
-  while ((isalnum((unsigned char)*c) || *c == '_') && k + 1 < cap) out[k++] = *c++;
+  while ((isalnum((unsigned char)*c) || *c == '_') && k + 1 < cap)
+    out[k++] = *c++;
   out[k] = 0;
   return k > 0;
 }
@@ -6644,12 +6892,16 @@ static void sig_collect(const char *path, str text, void *ctx) {
     memcpy(line, l, cn);
     line[cn] = 0;
     const char *t = line;
-    while (*t == ' ' || *t == '\t') t++;
+    while (*t == ' ' || *t == '\t')
+      t++;
     const char *kw = nullptr;
     i32 kind = 0;
-    if (strncmp(t, "state_own(", 10) == 0) kw = t + 10, kind = 2;
-    else if (strncmp(t, "state_in(", 9) == 0) kw = t + 9, kind = 1;
-    else if (strncmp(t, "state(", 6) == 0) kw = t + 6, kind = 0;
+    if (strncmp(t, "state_own(", 10) == 0)
+      kw = t + 10, kind = 2;
+    else if (strncmp(t, "state_in(", 9) == 0)
+      kw = t + 9, kind = 1;
+    else if (strncmp(t, "state(", 6) == 0)
+      kw = t + 6, kind = 0;
     if (kw) {
       char nm[64];
       if (sig_name_after(kw, nm, sizeof nm)) {
@@ -6689,8 +6941,10 @@ static i32 count_needle(str hay, const char *needle) {
 // it. The signal is the last argument of the `*_live(` call, matched as a whole identifier so
 // `count_extra` is not counted for `count`.
 static bool live_arg_is(str seg, const char *name) {
-  while (seg.n && (*seg.p == ' ' || *seg.p == '\t')) seg.p++, seg.n--;
-  while (seg.n && (seg.p[seg.n - 1] == ' ' || seg.p[seg.n - 1] == '\t')) seg.n--;
+  while (seg.n && (*seg.p == ' ' || *seg.p == '\t'))
+    seg.p++, seg.n--;
+  while (seg.n && (seg.p[seg.n - 1] == ' ' || seg.p[seg.n - 1] == '\t'))
+    seg.n--;
   size_t nl = strlen(name);
   return seg.n == nl && memcmp(seg.p, name, nl) == 0;
 }
@@ -6708,9 +6962,15 @@ static i32 live_reads(str line, const char *name) {
       size_t j = start;
       for (; j < line.n; j++) {
         char c = line.p[j];
-        if (c == '(') depth++;
-        else if (c == ')' && --depth == 0) { end = j; break; }
-        else if (c == ',' && depth == 1) { comma = j; have = true; }
+        if (c == '(')
+          depth++;
+        else if (c == ')' && --depth == 0) {
+          end = j;
+          break;
+        } else if (c == ',' && depth == 1) {
+          comma = j;
+          have = true;
+        }
       }
       if (have) start = comma + 1;
       if (start < end && live_arg_is((str){line.p + start, end - start}, name)) hits++;
@@ -6732,8 +6992,10 @@ static void brace_counts(const char *s, i32 *opens, i32 *closes) {
       if (!*q) break; // an unterminated literal stops here; the rest of the line is code
       continue;
     }
-    if (*q == '{') (*opens)++;
-    else if (*q == '}') (*closes)++;
+    if (*q == '{')
+      (*opens)++;
+    else if (*q == '}')
+      (*closes)++;
   }
 }
 
@@ -6778,17 +7040,25 @@ static void sig_count(const char *path, str text, void *ctx) {
       SigDecl *d = &g_sigs[i];
       char q[128];
       i32 w = 0;
-      snprintf(q, sizeof q, "set(%s,", d->name);      w += count_needle(line, q);
-      snprintf(q, sizeof q, "set(%s)", d->name);      w += count_needle(line, q);
-      snprintf(q, sizeof q, "set_%s(", d->name);      w += count_needle(line, q);
-      snprintf(q, sizeof q, "set(%s,", d->name);     w += count_needle(line, q);
-      snprintf(q, sizeof q, "toggle(%s)", d->name);   w += count_needle(line, q);
+      snprintf(q, sizeof q, "set(%s,", d->name);
+      w += count_needle(line, q);
+      snprintf(q, sizeof q, "set(%s)", d->name);
+      w += count_needle(line, q);
+      snprintf(q, sizeof q, "set_%s(", d->name);
+      w += count_needle(line, q);
+      snprintf(q, sizeof q, "set(%s,", d->name);
+      w += count_needle(line, q);
+      snprintf(q, sizeof q, "toggle(%s)", d->name);
+      w += count_needle(line, q);
       d->writes += w;
       if (w) continue; // a write's own get() is not a reader
       i32 r = 0;
-      snprintf(q, sizeof q, "get(%s)", d->name);      r += count_needle(line, q);
-      snprintf(q, sizeof q, "get_%s(", d->name);      r += count_needle(line, q);
-      snprintf(q, sizeof q, "get(%s)", d->name);     r += count_needle(line, q);
+      snprintf(q, sizeof q, "get(%s)", d->name);
+      r += count_needle(line, q);
+      snprintf(q, sizeof q, "get_%s(", d->name);
+      r += count_needle(line, q);
+      snprintf(q, sizeof q, "get(%s)", d->name);
+      r += count_needle(line, q);
       i32 lr = live_reads(line, d->name);
       d->reads += r + lr;
       if (in_loop) d->live_in_loop += lr;
@@ -6797,7 +7067,8 @@ static void sig_count(const char *path, str text, void *ctx) {
     if (opens_rows(code) && opens > closes) {
       if (nloops < 8) loops[nloops++] = depth;
     }
-    while (nloops > 0 && depth < loops[nloops - 1]) nloops--;
+    while (nloops > 0 && depth < loops[nloops - 1])
+      nloops--;
     if (!nl) break;
   }
 }
@@ -6805,8 +7076,10 @@ static void sig_count(const char *path, str text, void *ctx) {
 // Shared by both passes; `pass` 0 collects declarations, 1 counts uses.
 static int g_sig_pass;
 static void sig_visit(const char *path, str text, void *ctx) {
-  if (g_sig_pass == 0) sig_collect(path, text, ctx);
-  else sig_count(path, text, ctx);
+  if (g_sig_pass == 0)
+    sig_collect(path, text, ctx);
+  else
+    sig_count(path, text, ctx);
 }
 
 static void signals_check(const char *src, Findings *fs) {
@@ -6824,12 +7097,12 @@ static void signals_check(const char *src, Findings *fs) {
     if (d->kind != 2 && d->writes > 0 && d->live_in_loop > 0) {
       char fix[320];
       snprintf(fix, sizeof fix,
-             "%s(%s, …) is read by %d live binding(s) inside a list — the row is the position, "
-             "and the declaration is not: every row shows the same value. "
-             "state_own(i64, %s, …) declares it once per row, and get(%s)/set(%s) then "
-             "address the row the action belongs to (reference §11a)",
-             d->kind == 0 ? "state" : "state_in", d->name, d->live_in_loop, d->name, d->name,
-             d->name);
+               "%s(%s, …) is read by %d live binding(s) inside a list — the row is the position, "
+               "and the declaration is not: every row shows the same value. "
+               "state_own(i64, %s, …) declares it once per row, and get(%s)/set(%s) then "
+               "address the row the action belongs to (reference §11a)",
+               d->kind == 0 ? "state" : "state_in", d->name, d->live_in_loop, d->name, d->name,
+               d->name);
       finding(fs, false, d->where, d->line,
               "a live binding on a page-wide signal inside a list, so every row shows one "
               "value",
@@ -6859,8 +7132,8 @@ static void signals_check(const char *src, Findings *fs) {
 #define WC_PARTS_MAX 64
 typedef struct {
   char name[64];
-  bool stateful;      // its definition sits in a file that declares state_own
-  bool defined_here;  // this walk saw `void Name(`
+  bool stateful;     // its definition sits in a file that declares state_own
+  bool defined_here; // this walk saw `void Name(`
 } PartDecl;
 static PartDecl g_parts[WC_PARTS_MAX];
 static i32 g_nparts;
@@ -6881,11 +7154,14 @@ static void part_collect(const char *path, str text, void *ctx) {
     char name[64];
     size_t k = 0;
     while (*q && *q != ',' && *q != ')' && k + 1 < sizeof name)
-      if (!isspace((unsigned char)*q)) name[k++] = *q++;
-      else q++;
+      if (!isspace((unsigned char)*q))
+        name[k++] = *q++;
+      else
+        q++;
     name[k] = 0;
     if (!k || part_find(name)) continue;
-    if (g_nparts < WC_PARTS_MAX) snprintf(g_parts[g_nparts++].name, sizeof g_parts[0].name, "%s", name);
+    if (g_nparts < WC_PARTS_MAX)
+      snprintf(g_parts[g_nparts++].name, sizeof g_parts[0].name, "%s", name);
   }
 }
 
@@ -6918,7 +7194,8 @@ static bool body_name(const char *code, i32 opens, i32 closes, char *out, size_t
   const char *paren = strchr(code, '(');
   if (!paren) return false;
   const char *q = paren;
-  while (q > code && (isalnum((unsigned char)q[-1]) || q[-1] == '_')) q--;
+  while (q > code && (isalnum((unsigned char)q[-1]) || q[-1] == '_'))
+    q--;
   size_t k = (size_t)(paren - q);
   if (!k || k + 1 >= cap) return false;
   char head[64];
@@ -6930,9 +7207,11 @@ static bool body_name(const char *code, i32 opens, i32 closes, char *out, size_t
     if (strcmp(head, views[i]) == 0) {
       // the name is the macro's first argument: view(Order) → "view Order"
       const char *a = paren + 1;
-      while (*a == ' ') a++;
+      while (*a == ' ')
+        a++;
       size_t n = 0;
-      while (a[n] && a[n] != ',' && a[n] != ')' && n + 1 < sizeof head) n++;
+      while (a[n] && a[n] != ',' && a[n] != ')' && n + 1 < sizeof head)
+        n++;
       if (!n) return false;
       snprintf(out, cap, "%s %.*s", head, (int)n, a);
       return true;
@@ -7034,6 +7313,75 @@ static void parts_check(const char *src, Findings *fs) {
 // a note, not an error: the board's synchronous pattern (live_open() in client_main) is
 // legal, and so is an open hidden in a branch the walk cannot follow — the runtime backstop
 // in the glue is what catches that one.
+// The event name is the one string that has to match *across the two halves*: the server names
+// it inside an SSE frame, the client listens for it, and a mismatch is a page that connects,
+// streams, and never draws (dx spec 4.11). The halves are separate file sets, so no compiler
+// sees both — the wiring pass does.
+typedef struct LiveNames {
+  StrList pub; // events a server half sends: live_join's "doc", live_join_as's 4th arg
+  StrList sub; // events a client half listens for: live_connect's 2nd arg
+  bool unknown_pub, unknown_sub; // an event name this pass cannot read: say nothing
+} LiveNames;
+
+// The first string literal in `from`, or nullptr when the argument is not a literal.
+static bool str_lit_at(const char *from, const char **at) {
+  const char *q = strchr(from, '"');
+  if (!q) return false;
+  const char *e = strchr(q + 1, '"');
+  if (!e) return false;
+  *at = q + 1;
+  return true;
+}
+
+static void live_name_add(StrList *l, const char *at, size_t n) {
+  if (!n || n >= sizeof l->v[0]) return;
+  char tmp[64];
+  memcpy(tmp, at, n);
+  tmp[n] = 0;
+  list_add(l, tmp);
+}
+
+static void live_names_scan(const char *path, LiveNames *ln, bool want_pub, bool want_sub) {
+  char *text = read_all(path, nullptr);
+  if (!text) return;
+  for (const char *p = text; (p = strstr(p, "live_join_as(")) != nullptr; p++) {
+    if (!want_pub) break;
+    const char *comma = p;
+    i32 depth = 0;
+    // walk to the fourth argument: three commas at depth 0
+    for (i32 seen = 0; *comma; comma++) {
+      if (*comma == '(')
+        depth++;
+      else if (*comma == ')') {
+        if (--depth == 0) break;
+      } else if (*comma == ',' && depth == 1 && ++seen == 3) {
+        comma++;
+        break;
+      }
+    }
+    const char *at = nullptr;
+    if (str_lit_at(comma, &at)) {
+      live_name_add(&ln->pub, at, (size_t)(strchr(at, '"') - at));
+    } else {
+      ln->unknown_pub = true;
+    }
+  }
+  for (const char *p = text; (p = strstr(p, "live_connect(")) != nullptr; p++) {
+    if (!want_sub) break;
+    const char *comma = strchr(p, ',');
+    if (!comma) continue;
+    const char *at = nullptr;
+    if (str_lit_at(comma, &at)) {
+      live_name_add(&ln->sub, at, (size_t)(strchr(at, '"') - at));
+    } else {
+      ln->unknown_sub = true;
+    }
+  }
+  // A plain `live_join(` publishes the default event, and the default is the word "doc".
+  if (want_pub && strstr(text, "live_join(")) list_add(&ln->pub, "doc");
+  free(text);
+}
+
 static void live_open_check(const char *path, Findings *fs) {
   char *text = read_all(path, nullptr);
   if (!text) return;
@@ -7042,8 +7390,7 @@ static void live_open_check(const char *path, Findings *fs) {
     i32 line = 1;
     for (const char *p = text; p < decl; p++)
       if (*p == '\n') line++;
-    finding(fs, false, path, line,
-            "live link declared but never opened: the stream will not start",
+    finding(fs, false, path, line, "live link declared but never opened: the stream will not start",
             "live_connect() declares, live_open() subscribes — both, or neither: call "
             "live_open() (the board example does it in client_main; the live guide uses "
             "action(subscribe) { live_open(); } with on_ready(subscribe))");
@@ -7113,7 +7460,8 @@ static int consistency(const char *src, bool verbose, const Config *cfg, bool st
   for (i32 i = 0; i < g_wire.actions.n; i++)
     if (!list_has(&g_wire.wired, g_wire.actions.v[i]))
       findingf(&fs, false, "src", 0, "an action nothing wires — defined, never reachable",
-               "bind/bind_field/on_key should name \"%s\", or it is dead code", g_wire.actions.v[i]);
+               "bind/bind_field/on_key should name \"%s\", or it is dead code",
+               g_wire.actions.v[i]);
   snprintf(src_root_for_styles, sizeof src_root_for_styles, "%s", src);
   if (styles) styles_check(cfg, &g_wire, &fs);
   signals_check(src, &fs);
@@ -7122,17 +7470,148 @@ static int consistency(const char *src, bool verbose, const Config *cfg, bool st
   // compiles to wasm; a project without sets keeps it in one `web` file.
   {
     Sources cs;
-    if (cfg->has_sets) collect_sources_for((Config *)cfg, &cs, TARGET_CLIENT);
+    if (cfg->has_sets)
+      collect_sources_for((Config *)cfg, &cs, TARGET_CLIENT);
     else {
       memset(&cs, 0, sizeof cs);
       sources_add(&cs, cfg->web);
     }
-    for (i32 i = 0; i < cs.n; i++) live_open_check(cs.paths[i], &fs);
+    for (i32 i = 0; i < cs.n; i++)
+      live_open_check(cs.paths[i], &fs);
+  }
+  // ---- generated protobuf tables, and the .proto they claim to come from (dx spec 4.15).
+  // A table is a decoder's field numbers in C: a `.proto` that moved one of them leaves a
+  // translator that compiles, runs and silently drops the field. The hash in the generated
+  // file is the descriptor's own identity, so drift is one comparison.
+  {
+    // The whole source tree, not the declared sets: a generated table is a *file in the tree*,
+    // and an app that never added it to a set still has a decoder full of stale numbers.
+    Sources all;
+    memset(&all, 0, sizeof all);
+    collect_c(&all, cfg->src, true);
+    for (i32 i = 0; i < all.n; i++) {
+      i64 gn = 0;
+      char *gen = read_all(all.paths[i], &gn);
+      if (!gen) continue;
+      const char *mark = strstr(gen, "// webc:proto ");
+      if (mark) {
+        mark += strlen("// webc:proto ");
+        char proto[512] = "", want[80] = "";
+        char line[640] = "";
+        const char *nl = strchr(mark, '\n');
+        snprintf(line, sizeof line, "%.*s", nl ? (int)(nl - mark) : (int)strlen(mark), mark);
+        const char *sp = strrchr(line, ' ');
+        if (sp && !strncmp(sp + 1, "sha256:", 7)) {
+          snprintf(proto, sizeof proto, "%.*s", (int)(sp - line), line);
+          snprintf(want, sizeof want, "%s", sp + 8);
+        }
+        i64 pn = 0;
+        char *src = proto[0] ? read_all(proto, &pn) : nullptr;
+        if (!src) {
+          findingf(&fs, false, all.paths[i], 0,
+                   "this file is generated from a .proto that is not here any more",
+                   "webc proto --in <file.proto> --out %s", all.paths[i]);
+        } else {
+          u8 dig[32];
+          sha256(src, (size_t)pn, dig);
+          free(src);
+          char hex[80];
+          for (i32 k = 0; k < 32; k++)
+            snprintf(hex + k * 2, 3, "%02x", dig[k]);
+          if (strcmp(hex, want) != 0)
+            findingf(&fs, true, all.paths[i], 0,
+                     "the protobuf tables are older than the .proto they came from — the field "
+                     "numbers may have moved",
+                     "webc proto --in %s --out %s", proto, all.paths[i]);
+        }
+      }
+      free(gen);
+    }
+  }
+  // ---- a TLS project has to say so (dx spec 4.3): the installed library is the stub build,
+  // so a call to tls_* compiles, links, and fails at run time with one sentence. The check is
+  // where the fix belongs, because it is the command that runs before the app ships.
+  if (!cfg->tls[0]) {
+    Sources all;
+    memset(&all, 0, sizeof all);
+    collect_sources_for((Config *)cfg, &all, TARGET_SERVER);
+    for (i32 i = 0; i < all.n; i++) {
+      i64 tn = 0;
+      char *text = read_all(all.paths[i], &tn);
+      if (!text) continue;
+      const char *hit = nullptr;
+      static const char *const calls[] = {"tls_connect(", "tls_accept(", "wc_dial_tls(", "WNet "};
+      for (size_t k = 0; k < WC_COUNTOF(calls) && !hit; k++)
+        hit = strstr(text, calls[k]);
+      if (hit) {
+        i32 line = 1;
+        for (const char *p = text; p < hit; p++)
+          if (*p == '\n') line++;
+        finding(&fs, true, all.paths[i], line,
+                "this project speaks TLS and does not ask for a TLS build — the library it "
+                "links has stubs, so the connection fails at run time",
+                "put \"tls\": \"openssl\" in webc.json, and install a TLS build: "
+                "make WEBC_TLS=openssl install");
+      }
+      free(text);
+    }
+  }
+  // ---- live event names: the server publishes names, the client listens for them, and the
+  // two halves never meet. A mismatch draws nothing and says nothing (dx spec 4.11).
+  {
+    LiveNames ln;
+    memset(&ln, 0, sizeof ln);
+    // Both halves, one role each: the publisher lives in the server set, the listener in the
+    // client set, and in a project without sets both calls see every file.
+    Sources half;
+    memset(&half, 0, sizeof half);
+    collect_sources_for((Config *)cfg, &half, TARGET_SERVER);
+    for (i32 i = 0; i < half.n; i++)
+      live_names_scan(half.paths[i], &ln, true, false);
+    memset(&half, 0, sizeof half);
+    collect_sources_for((Config *)cfg, &half, TARGET_CLIENT);
+    for (i32 i = 0; i < half.n; i++)
+      live_names_scan(half.paths[i], &ln, false, true);
+    bool share = false;
+    for (i32 i = 0; i < ln.pub.n; i++)
+      if (list_has(&ln.sub, ln.pub.v[i])) share = true;
+    if (ln.pub.n && ln.sub.n && !share) {
+      // One mismatch, said once: the two halves name the same stream differently, and both
+      // strings are on the page because either one may be the one to change.
+      char pubs[128] = "", subs[128] = "";
+      for (i32 i = 0; i < ln.pub.n && strlen(pubs) < 100; i++)
+        snprintf(pubs + strlen(pubs), sizeof pubs - strlen(pubs), "%s\"%s\"", i ? ", " : "",
+                 ln.pub.v[i]);
+      for (i32 i = 0; i < ln.sub.n && strlen(subs) < 100; i++)
+        snprintf(subs + strlen(subs), sizeof subs - strlen(subs), "%s\"%s\"", i ? ", " : "",
+                 ln.sub.v[i]);
+      findingf(&fs, false, "src", 0,
+               "the two halves name the live event differently — the page streams and draws "
+               "nothing",
+               "the server publishes %s and the client listens for %s: one of the two is the "
+               "typo, and nothing else on either side can see it",
+               pubs, subs);
+    } else {
+      for (i32 i = 0; i < ln.pub.n; i++)
+        if (!ln.unknown_sub && !list_has(&ln.sub, ln.pub.v[i]))
+          findingf(&fs, false, "src", 0,
+                   "the server publishes an event no client listens for — that room draws "
+                   "nothing",
+                   "live_connect(url, \"%s\", doc) in the client half", ln.pub.v[i]);
+      for (i32 i = 0; i < ln.sub.n; i++)
+        if (!ln.unknown_pub && !list_has(&ln.pub, ln.sub.v[i]))
+          findingf(&fs, false, "src", 0,
+                   "the client listens for an event the server never names — the page streams "
+                   "and draws nothing",
+                   "the server half should publish it: live_join_as(room, key, seed, \"%s\")",
+                   ln.sub.v[i]);
+    }
   }
   for (i32 i = 0; i < g_wire.keys.n; i++) {
     if (!key_spec_ok(g_wire.keys.v[i]))
       findingf(&fs, true, "src", 0, "an on_key spec the bridge would never match",
-               "one modifier (meta/ctrl/alt/shift/mod) plus one key — \"%s\" is not", g_wire.keys.v[i]);
+               "one modifier (meta/ctrl/alt/shift/mod) plus one key — \"%s\" is not",
+               g_wire.keys.v[i]);
     for (i32 j = i + 1; j < g_wire.keys.n; j++)
       if (strcmp(g_wire.keys.v[i], g_wire.keys.v[j]) == 0)
         findingf(&fs, false, "src", 0, "the same key bound twice — the second wins",
@@ -7254,22 +7733,18 @@ static int run_schema_probe(Buf *out, ProbeRow *rows, i32 *nrows) {
         memset(r, 0, sizeof *r);
         JVal *v;
         v = json_get(jp.v, "model");
-        if (v && v->kind == J_STR)
-          snprintf(r->model, sizeof r->model, "%.*s", (int)v->s.n, v->s.p);
+        if (v && v->kind == J_STR) snprintf(r->model, sizeof r->model, "%.*s", (int)v->s.n, v->s.p);
         v = json_get(jp.v, "status");
         if (v && v->kind == J_STR)
           snprintf(r->status, sizeof r->status, "%.*s", (int)v->s.n, v->s.p);
         v = json_get(jp.v, "fields");
         if (v && v->kind == J_NUM) r->fields = (i32)v->inum;
         v = json_get(jp.v, "field");
-        if (v && v->kind == J_STR)
-          snprintf(r->field, sizeof r->field, "%.*s", (int)v->s.n, v->s.p);
+        if (v && v->kind == J_STR) snprintf(r->field, sizeof r->field, "%.*s", (int)v->s.n, v->s.p);
         v = json_get(jp.v, "wrote");
-        if (v && v->kind == J_STR)
-          snprintf(r->wrote, sizeof r->wrote, "%.*s", (int)v->s.n, v->s.p);
+        if (v && v->kind == J_STR) snprintf(r->wrote, sizeof r->wrote, "%.*s", (int)v->s.n, v->s.p);
         v = json_get(jp.v, "read");
-        if (v && v->kind == J_STR)
-          snprintf(r->read, sizeof r->read, "%.*s", (int)v->s.n, v->s.p);
+        if (v && v->kind == J_STR) snprintf(r->read, sizeof r->read, "%.*s", (int)v->s.n, v->s.p);
       }
       line = eol ? eol + 1 : nullptr;
       continue;
@@ -7384,9 +7859,12 @@ static bool drift_replay_migrations(sqlite3 *db, const char *dir, Buf *out) {
 static const char *drift_db_path(const Config *c, char *path, size_t cap) {
   const char *url = c->database;
   path[0] = 0;
-  if (!strncmp(url, "sqlite:", 7)) snprintf(path, cap, "%s", url + 7);
-  else if (strstr(url, "://")) return nullptr;
-  else snprintf(path, cap, "%s", url);
+  if (!strncmp(url, "sqlite:", 7))
+    snprintf(path, cap, "%s", url + 7);
+  else if (strstr(url, "://"))
+    return nullptr;
+  else
+    snprintf(path, cap, "%s", url);
   return path;
 }
 
@@ -7452,7 +7930,8 @@ static int schema_drift(const Config *c, Buf *out, const char **mode_out, bool h
   // silence would read as "the tables agree".
   char path[1200] = "";
   if (!drift_db_path(c, path, sizeof path)) {
-    buf_printf(out, "  schema drift: %s — %s is not sqlite, so the drift comparison cannot see it\n",
+    buf_printf(out,
+               "  schema drift: %s — %s is not sqlite, so the drift comparison cannot see it\n",
                mode, c->database);
     arena_destroy(a);
     return 0;
@@ -7475,8 +7954,9 @@ static int schema_drift(const Config *c, Buf *out, const char **mode_out, bool h
       return 1;
     }
     if (!drift_replay_migrations(db, c->migrations, out)) {
-      buf_printf(out, "  schema drift: %s — the migrations could not be replayed, so the tables\n"
-                      "  %-14s were not compared\n",
+      buf_printf(out,
+                 "  schema drift: %s — the migrations could not be replayed, so the tables\n"
+                 "  %-14s were not compared\n",
                  mode, "");
       sqlite3_close(db);
       arena_destroy(a);
@@ -7519,8 +7999,9 @@ static int schema_drift(const Config *c, Buf *out, const char **mode_out, bool h
         const char *col = m->f[k].sql ? m->f[k].sql : m->f[k].name;
         if (!strcmp(have[h], col)) known = true;
       }
-      if (!known) drift_row(out, tables[i], "column `%s` is in the database and not in the model (a note)",
-                            have[h]);
+      if (!known)
+        drift_row(out, tables[i], "column `%s` is in the database and not in the model (a note)",
+                  have[h]);
     }
   }
   sqlite3_close(db);
@@ -7528,8 +8009,8 @@ static int schema_drift(const Config *c, Buf *out, const char **mode_out, bool h
   if (nproblems_out) *nproblems_out = bad;
   if (!bad) return 0;
   if (c->allow_schema_drift) {
-    buf_printf(out, "  %-14s %d table problem%s allowed by \"allow_schema_drift\"\n", "schema", (int)bad,
-               bad == 1 ? "" : "s");
+    buf_printf(out, "  %-14s %d table problem%s allowed by \"allow_schema_drift\"\n", "schema",
+               (int)bad, bad == 1 ? "" : "s");
     return 0;
   }
   buf_printf(out, "  %-14s %d table problem%s — `webc migrate diff --write` writes the migration\n",
@@ -7561,7 +8042,10 @@ static bool version_compare(const char *a, const char *b, int *out) {
   if (sscanf(a, "%d.%d.%d", &av[0], &av[1], &av[2]) < 1) return false;
   if (sscanf(b, "%d.%d.%d", &bv[0], &bv[1], &bv[2]) < 1) return false;
   for (int i = 0; i < 3; i++) {
-    if (av[i] != bv[i]) { *out = av[i] < bv[i] ? -1 : 1; return true; }
+    if (av[i] != bv[i]) {
+      *out = av[i] < bv[i] ? -1 : 1;
+      return true;
+    }
   }
   *out = 0;
   return true;
@@ -7570,8 +8054,12 @@ static bool version_compare(const char *a, const char *b, int *out) {
 static bool version_satisfies(const char *pin, const char *have) {
   const char *want = pin;
   bool floor = false;
-  while (*want == ' ') want++;
-  if (want[0] == '>' && want[1] == '=') { floor = true; want += 2; }
+  while (*want == ' ')
+    want++;
+  if (want[0] == '>' && want[1] == '=') {
+    floor = true;
+    want += 2;
+  }
   int cmp = 0;
   if (!version_compare(want, have, &cmp)) return true; // an unparseable pin is not a gate
   return floor ? cmp <= 0 : cmp == 0;
@@ -7619,8 +8107,8 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
   const char *fw_origin = framework_origin();
   if (!json) {
     printf("\n%s  webc check%s\n\n", g_b, g_x);
-    printf("  %s%-14s%s%s %s at %s  (%s)\n\n", g_d, "framework", g_x, CLI_VERSION,
-           g_d, webc_prefix(), fw_origin);
+    printf("  %s%-14s%s%s %s at %s  (%s)\n\n", g_d, "framework", g_x, CLI_VERSION, g_d,
+           webc_prefix(), fw_origin);
   }
   // A pin is a promise the project makes to itself; the check is where it is kept. Without
   // this line the promise is a comment, and a tree that moved is discovered as a compile
@@ -7663,9 +8151,12 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
 
   bool have_bin = path_exists(bin), have_wasm = path_exists(".webc/app.wasm");
   char bin_note[256] = "";
-  if (have_bin && have_wasm) snprintf(bin_note, sizeof bin_note, "(%s, .webc/app.wasm)", bin);
-  else if (have_bin) snprintf(bin_note, sizeof bin_note, "(%s)", bin);
-  else if (have_wasm) snprintf(bin_note, sizeof bin_note, "(.webc/app.wasm)");
+  if (have_bin && have_wasm)
+    snprintf(bin_note, sizeof bin_note, "(%s, .webc/app.wasm)", bin);
+  else if (have_bin)
+    snprintf(bin_note, sizeof bin_note, "(%s)", bin);
+  else if (have_wasm)
+    snprintf(bin_note, sizeof bin_note, "(.webc/app.wasm)");
 
   bool server_half = c.has_sets ? c.server.n > 0 : (c.entry[0] && path_exists(c.entry));
   // which mode the drift half of the schema stage ran in (`schema drift: off|allowed`)
@@ -7800,7 +8291,8 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
     buf_puts(&j, "}\n");
     printf("%s", buf_cstr(&j));
     buf_free(&j);
-    for (i32 i = 0; i < n; i++) free(steps[i].output);
+    for (i32 i = 0; i < n; i++)
+      free(steps[i].output);
     return problems ? 1 : 0;
   }
 
@@ -7808,9 +8300,8 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
     CkStep *st = &steps[i];
     printf("  %-14s ", st->name);
     if (st->skipped) {
-      printf("skipped (%s)\n", !strcmp(st->name, "boot")
-                                    ? "browser-only: no server half to run"
-                                    : "no database in the browser half");
+      printf("skipped (%s)\n", !strcmp(st->name, "boot") ? "browser-only: no server half to run"
+                                                         : "no database in the browser half");
     } else if (!strcmp(st->name, "build")) {
       printf("ok %s\n", bin_note);
     } else if (!strcmp(st->name, "routes")) {
@@ -7819,8 +8310,10 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
       if (!strcmp(st->name, "schema") && nprobes) {
         i32 pok = 0, pskip = 0;
         for (i32 i = 0; i < nprobes; i++) {
-          if (!strcmp(probes[i].status, "ok")) pok++;
-          else if (!strcmp(probes[i].status, "skip")) pskip++;
+          if (!strcmp(probes[i].status, "ok"))
+            pok++;
+          else if (!strcmp(probes[i].status, "skip"))
+            pskip++;
         }
         printf("ok — %d model%s round-tripped", pok, pok == 1 ? "" : "s");
         if (pskip) printf(", %d skipped (no integer primary key)", pskip);
@@ -7841,7 +8334,8 @@ static int cmd_check(bool verbose, bool wiring_only, bool json) {
       if (st->output && *st->output) printf("%s", st->output);
     }
   }
-  for (i32 i = 0; i < n; i++) free(steps[i].output);
+  for (i32 i = 0; i < n; i++)
+    free(steps[i].output);
   if (problems) {
     printf("\n  %s%d problem(s)%s\n\n", g_b, problems, g_x);
     return 1;
@@ -7856,9 +8350,10 @@ static int cmd_fmt(bool check) {
   // A project's style is its own file. Formatting to a style nobody wrote down would be a
   // 900-line diff in a stranger's house, so say what is missing and where to get one.
   if (!path_exists(".clang-format")) {
-    fprintf(stderr, "webc: no .clang-format here — `webc fmt` formats to the project's style "
-                    "file and will not pick one for you.\n"
-                    "      copy the framework's and it works: cp %s/.clang-format .\n",
+    fprintf(stderr,
+            "webc: no .clang-format here — `webc fmt` formats to the project's style "
+            "file and will not pick one for you.\n"
+            "      copy the framework's and it works: cp %s/.clang-format .\n",
             webc_prefix());
     return 1;
   }
@@ -7925,12 +8420,18 @@ static void ws_broadcast(const char *msg) {
 static void json_esc(Buf *b, const char *s, size_t n) {
   for (size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)s[i];
-    if (c == '"' || c == '\\') buf_printf(b, "\\%c", c);
-    else if (c == '\n') buf_puts(b, "\\n");
-    else if (c == '\r') buf_puts(b, "\\r");
-    else if (c == '\t') buf_puts(b, "\\t");
-    else if (c < 0x20) buf_printf(b, "\\u%04x", c);
-    else buf_putc(b, (char)c);
+    if (c == '"' || c == '\\')
+      buf_printf(b, "\\%c", c);
+    else if (c == '\n')
+      buf_puts(b, "\\n");
+    else if (c == '\r')
+      buf_puts(b, "\\r");
+    else if (c == '\t')
+      buf_puts(b, "\\t");
+    else if (c < 0x20)
+      buf_printf(b, "\\u%04x", c);
+    else
+      buf_putc(b, (char)c);
   }
 }
 
@@ -8036,63 +8537,68 @@ static void dev_error(const char *log) {
   }
 
   if (nrows == 0) {
-  // one entry per distinct diagnostic: clang prints the same line twice for a syntax
-  // error (once as `path:line:col: error:` and once as the summary), and two identical
-  // rows in the overlay look like two mistakes.
-  char seen[16][320];
-  i32 nseen = 0;
-  const char *p = log;
-  while (*p && items < 20) {
-    const char *nl = strchr(p, '\n');
-    size_t len = nl ? (size_t)(nl - p) : strlen(p);
-    // `path:line:col: error|warning|fatal error: message` — three fields, and the second
-    // must be a number or this line is prose from the compiler, not a diagnostic.
-    const char *c1 = nullptr, *c2 = nullptr;
-    for (const char *q = p; q < p + len; q++) {
-      if (*q != ':') continue;
-      if (!c1) c1 = q;
-      else if (!c2) c2 = q;
-      else break;
-    }
-    long line = 0;
-    const char *msg = nullptr;
-    if (c1 && c2) {
-      const char *d = c1 + 1;
-      line = (*d >= '0' && *d <= '9') ? strtol(d, nullptr, 10) : 0;
-      const char *sev = c2 + 1;
-      while (*sev == ' ') sev++;
-      if (strncmp(sev, "error:", 6) == 0 || strncmp(sev, "fatal error:", 12) == 0 ||
-          strncmp(sev, "warning:", 8) == 0) {
-        const char *mc = strchr(sev, ':');
-        if (mc) {
-          msg = mc + 1;
-          while (*msg == ' ') msg++;
+    // one entry per distinct diagnostic: clang prints the same line twice for a syntax
+    // error (once as `path:line:col: error:` and once as the summary), and two identical
+    // rows in the overlay look like two mistakes.
+    char seen[16][320];
+    i32 nseen = 0;
+    const char *p = log;
+    while (*p && items < 20) {
+      const char *nl = strchr(p, '\n');
+      size_t len = nl ? (size_t)(nl - p) : strlen(p);
+      // `path:line:col: error|warning|fatal error: message` — three fields, and the second
+      // must be a number or this line is prose from the compiler, not a diagnostic.
+      const char *c1 = nullptr, *c2 = nullptr;
+      for (const char *q = p; q < p + len; q++) {
+        if (*q != ':') continue;
+        if (!c1)
+          c1 = q;
+        else if (!c2)
+          c2 = q;
+        else
+          break;
+      }
+      long line = 0;
+      const char *msg = nullptr;
+      if (c1 && c2) {
+        const char *d = c1 + 1;
+        line = (*d >= '0' && *d <= '9') ? strtol(d, nullptr, 10) : 0;
+        const char *sev = c2 + 1;
+        while (*sev == ' ')
+          sev++;
+        if (strncmp(sev, "error:", 6) == 0 || strncmp(sev, "fatal error:", 12) == 0 ||
+            strncmp(sev, "warning:", 8) == 0) {
+          const char *mc = strchr(sev, ':');
+          if (mc) {
+            msg = mc + 1;
+            while (*msg == ' ')
+              msg++;
+          }
         }
       }
-    }
-    if (msg && line > 0) {
-      size_t flen = (size_t)(c1 - p);
-      // one row per site: clang reports a syntax error once with the caret drawing and
-      // once as a summary line, and two rows for one mistake is noise in the overlay
-      char key[320];
-      snprintf(key, sizeof key, "%.*s:%ld", (int)flen, p, line);
-      bool dup = false;
-      for (i32 k = 0; k < nseen; k++)
-        if (strcmp(seen[k], key) == 0) dup = true;
-      if (!dup && nseen < 16) snprintf(seen[nseen++], sizeof seen[0], "%s", key);
-      if (!dup) {
-        if (items) buf_putc(&b, ',');
-        buf_puts(&b, "{\"file\":\"");
-        json_esc(&b, p, flen);
-        buf_printf(&b, "\",\"line\":%ld,\"msg\":\"", line);
-        json_esc(&b, msg, strcspn(msg, "\n"));
-        buf_puts(&b, "\"}");
-        items++;
+      if (msg && line > 0) {
+        size_t flen = (size_t)(c1 - p);
+        // one row per site: clang reports a syntax error once with the caret drawing and
+        // once as a summary line, and two rows for one mistake is noise in the overlay
+        char key[320];
+        snprintf(key, sizeof key, "%.*s:%ld", (int)flen, p, line);
+        bool dup = false;
+        for (i32 k = 0; k < nseen; k++)
+          if (strcmp(seen[k], key) == 0) dup = true;
+        if (!dup && nseen < 16) snprintf(seen[nseen++], sizeof seen[0], "%s", key);
+        if (!dup) {
+          if (items) buf_putc(&b, ',');
+          buf_puts(&b, "{\"file\":\"");
+          json_esc(&b, p, flen);
+          buf_printf(&b, "\",\"line\":%ld,\"msg\":\"", line);
+          json_esc(&b, msg, strcspn(msg, "\n"));
+          buf_puts(&b, "\"}");
+          items++;
+        }
       }
+      if (!nl) break;
+      p = nl + 1;
     }
-    if (!nl) break;
-    p = nl + 1;
-  }
   } // (the raw parse above is the fallback when the translator had nothing)
   buf_puts(&b, "]}");
   ws_broadcast(buf_cstr(&b));
@@ -8109,13 +8615,15 @@ static i32 dev_explain_rows(str text, char rows[][600], i32 cap) {
   size_t i = 0;
   while (i < text.n && n < cap) {
     size_t e = i;
-    while (e < text.n && text.p[e] != '\n') e++;
+    while (e < text.n && text.p[e] != '\n')
+      e++;
     // strip ANSI (ESC [ … letter) and leading space in one pass
     char clean[512];
     size_t cn = 0;
     for (size_t k = i; k < e && cn < sizeof clean - 1; k++) {
       if (text.p[k] == 0x1b && k + 1 < e && text.p[k + 1] == '[') {
-        while (k < e && !isalpha((unsigned char)text.p[k])) k++;
+        while (k < e && !isalpha((unsigned char)text.p[k]))
+          k++;
         continue;
       }
       if (text.p[k] == '\r') continue;
@@ -8124,8 +8632,10 @@ static i32 dev_explain_rows(str text, char rows[][600], i32 cap) {
     clean[cn] = 0;
     // trim
     size_t s = 0, t = cn;
-    while (s < t && clean[s] == ' ') s++;
-    while (t > s && clean[t - 1] == ' ') t--;
+    while (s < t && clean[s] == ' ')
+      s++;
+    while (t > s && clean[t - 1] == ' ')
+      t--;
     clean[t] = 0;
     const char *line = clean + s;
     // `path:line:col` — a where-line: the last colon field a small number
@@ -8234,13 +8744,16 @@ static void watch_build(Config *c, Watch *w) {
   // — which is a full reload, the one thing the swap exists to avoid.
   if (!project_is_web_only(c)) {
     collect_sources_for(c, &ss, TARGET_SERVER);
-    for (i32 i = 0; i < ss.n; i++) watch_add(w, ss.paths[i], WTCH_SERVER);
+    for (i32 i = 0; i < ss.n; i++)
+      watch_add(w, ss.paths[i], WTCH_SERVER);
   }
   collect_sources_for(c, &cs, TARGET_CLIENT);
-  for (i32 i = 0; i < cs.n; i++) watch_add(w, cs.paths[i], WTCH_CLIENT);
+  for (i32 i = 0; i < cs.n; i++)
+    watch_add(w, cs.paths[i], WTCH_CLIENT);
   // a source in both sets means "both halves changed"
   for (i32 i = 0; i < w->n; i++)
-    if ((w->f[i].kinds & WTCH_CLIENT) && (w->f[i].kinds & WTCH_SERVER)) w->f[i].kinds |= WTCH_CONFIG;
+    if ((w->f[i].kinds & WTCH_CLIENT) && (w->f[i].kinds & WTCH_SERVER))
+      w->f[i].kinds |= WTCH_CONFIG;
   if (c->public_dir[0]) watch_walk(w, c->public_dir, WTCH_STATIC);
   char p[1200];
   // The framework library is the biggest dependency of all and the one nobody thinks
@@ -8465,7 +8978,6 @@ static void *dev_server_thread(void *arg) {
   return nullptr;
 }
 
-
 // ---------------------------------------------------------------- the loop
 
 // One save, classified. Returns true if anything was rebuilt.
@@ -8495,11 +9007,14 @@ static void dev_handle(Config *c, Watch *w, u16 changed, const char *static_path
       size_t pl = strlen(c->public_dir);
       if (strncmp(rel, c->public_dir, pl) == 0) {
         rel += pl;
-        while (*rel == '/') rel++;
+        while (*rel == '/')
+          rel++;
       }
       char href[1200];
-      if (strncmp(rel, "assets/", 7) == 0) snprintf(href, sizeof href, "/assets/%s", rel + 7);
-      else snprintf(href, sizeof href, "/public/%s", rel);
+      if (strncmp(rel, "assets/", 7) == 0)
+        snprintf(href, sizeof href, "/assets/%s", rel + 7);
+      else
+        snprintf(href, sizeof href, "/public/%s", rel);
       dev_css(href);
       info("css %s", href);
       dev_status("ok", 0);
@@ -8592,8 +9107,10 @@ static int cmd_dev(void) {
   signal(SIGPIPE, SIG_IGN);
   signal(SIGTERM, dev_on_signal);
   signal(SIGINT, dev_on_signal);
-  if (path_exists(c.src)) info("watching %s — ctrl-c to stop", c.src);
-  else info("watching %s — ctrl-c to stop", path_exists(c.entry) ? c.entry : c.web);
+  if (path_exists(c.src))
+    info("watching %s — ctrl-c to stop", c.src);
+  else
+    info("watching %s — ctrl-c to stop", path_exists(c.entry) ? c.entry : c.web);
 
   char log[8192] = {0};
   g_build_log = log;
@@ -8709,12 +9226,18 @@ static int cmd_serve(i32 argc, char **argv) {
   const char *host = nullptr;
   bool build_first = true, quiet = false;
   for (i32 i = 0; i < argc; i++) {
-    if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) port = atoi(argv[++i]);
-    else if (str_has_prefix_c(str_lit(argv[i]), "--port=")) port = atoi(argv[i] + 7);
-    else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) host = argv[++i];
-    else if (str_has_prefix_c(str_lit(argv[i]), "--host=")) host = argv[i] + 7;
-    else if (strcmp(argv[i], "--no-build") == 0) build_first = false;
-    else if (strcmp(argv[i], "--quiet") == 0) quiet = true;
+    if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
+      port = atoi(argv[++i]);
+    else if (str_has_prefix_c(str_lit(argv[i]), "--port="))
+      port = atoi(argv[i] + 7);
+    else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc)
+      host = argv[++i];
+    else if (str_has_prefix_c(str_lit(argv[i]), "--host="))
+      host = argv[i] + 7;
+    else if (strcmp(argv[i], "--no-build") == 0)
+      build_first = false;
+    else if (strcmp(argv[i], "--quiet") == 0)
+      quiet = true;
     else {
       fprintf(stderr, "webc: unknown serve flag '%s'\n", argv[i]);
       return 1;
@@ -8792,10 +9315,8 @@ static int cmd_serve(i32 argc, char **argv) {
     printf("\n    ctrl-c to stop\n\n");
   }
   char csp_buf[512];
-  WebcOptions o = {.addr = addr,
-                   .port = port,
-                   .quiet = quiet,
-                   .csp = serve_csp(&c, csp_buf, sizeof csp_buf)};
+  WebcOptions o = {
+      .addr = addr, .port = port, .quiet = quiet, .csp = serve_csp(&c, csp_buf, sizeof csp_buf)};
   return webc_serve(&o);
 }
 
@@ -8860,8 +9381,10 @@ static bool api_add(ApiSet *s, const char *name, size_t len, bool is_macro) {
   s->names[s->n].name = copy;
   s->names[s->n].macro = is_macro;
   s->n++;
-  if (is_macro) s->macros++;
-  else s->protos++;
+  if (is_macro)
+    s->macros++;
+  else
+    s->protos++;
   return true;
 }
 
@@ -8886,17 +9409,20 @@ static void api_scan(const char *path, const char *file, ApiSet *s) {
     const char *q = p;
     if (len > 7 && memcmp(q, "#define", 7) == 0) {
       const char *id = q + 7;
-      while (id < p + len && (*id == ' ' || *id == '\t')) id++;
+      while (id < p + len && (*id == ' ' || *id == '\t'))
+        id++;
       if (id < p + len && api_ident_start(*id)) {
         const char *stop = id;
-        while (stop < p + len && api_ident(*stop)) stop++;
+        while (stop < p + len && api_ident(*stop))
+          stop++;
         if (api_add(s, id, (size_t)(stop - id), true) && getenv("WEBC_API_LIST"))
           printf("    %-40.40s %s\n", file, "");
       }
     } else if (len > 2 && api_ident_start(*q) && q[len - 1] == ';' && memchr(q, '(', len)) {
       const char *paren = memchr(q, '(', len);
       const char *id = paren;
-      while (id > q && api_ident(id[-1])) id--;
+      while (id > q && api_ident(id[-1]))
+        id--;
       if (id < paren && api_ident_start(*id)) api_add(s, id, (size_t)(paren - id), false);
     }
     if (!eol) break;
@@ -8919,35 +9445,45 @@ static bool api_prefixed(const char *nm) {
 // separately from the core surface, so growing the shelf cannot quietly grow the floor.
 
 typedef struct StdlibMod {
-  const char *name;  // include/webc/<name>.h
-  const char *tier;  // markup | interaction | data | platform
+  const char *name; // include/webc/<name>.h
+  const char *tier; // markup | interaction | data | platform
   const char *what;
-  bool client;       // the module costs bytes in the browser half (a probe is built for it)
+  bool client; // the module costs bytes in the browser half (a probe is built for it)
 } StdlibMod;
 
 static const StdlibMod STDLIB[] = {
-    {"ui", "markup", "switch, segmented control, tab, meter, kbd · badge, stat, empty state, skeleton, icon button", true},
+    {"ui", "markup",
+     "switch, segmented control, tab, meter, kbd · badge, stat, empty state, skeleton, icon button",
+     true},
     {"icons", "markup", "stroke icons as data: the ones you draw are the ones that link", true},
     {"table", "markup", "sortable, paginated table: order without owning the rows", true},
     {"overlay", "markup", "dialog, drawer, menu, toast, tip — with the ARIA and the focus", true},
     {"form", "markup", "a form drawn from the model that validates it", true},
     {"theme", "markup", "design tokens and a dark edition that does not flash", true},
-    {"keys", "interaction", "one table of shortcuts, bound and documented from the same rows", true},
-    {"motion", "interaction", "enter animation and stagger, no script, reduced-motion honoured", true},
+    {"keys", "interaction", "one table of shortcuts, bound and documented from the same rows",
+     true},
+    {"motion", "interaction", "enter animation and stagger, no script, reduced-motion honoured",
+     true},
     {"dnd", "interaction", "pick a row up and put it down: the drop index, not the maths", true},
-    {"live", "interaction", "rooms over SSE: whole documents, coalesced, a dead tab costs nothing", false},
+    {"live", "interaction", "rooms over SSE: whole documents, coalesced, a dead tab costs nothing",
+     false},
     {"csv", "data", "in and out, quoted correctly, by header name", true},
-    {"richtext", "data", "HTML a user wrote, rendered through a policy: parsed, allowed, escaped", true},
-    {"ld", "data", "structured data: the article, the site, the trail, the FAQ — one expression", true},
-    {"search", "data", "a search box that ANDs its words, escapes a typed %, and ranks the title", false},
+    {"richtext", "data", "HTML a user wrote, rendered through a policy: parsed, allowed, escaped",
+     true},
+    {"ld", "data", "structured data: the article, the site, the trail, the FAQ — one expression",
+     true},
+    {"search", "data", "a search box that ANDs its words, escapes a typed %, and ranks the title",
+     false},
     {"re", "data", "the backtracking matcher, and the four features it refuses by name", false},
     {"i18n", "data", "one app, two languages: catalogs, plurals, direction", true},
-    {"upload", "data", "a file arrives and is checked: magic bytes, a name this side makes up", false},
+    {"upload", "data", "a file arrives and is checked: magic bytes, a name this side makes up",
+     false},
     {"time", "data", "dates, ages and two-unit durations, UTC only and proud of it", true},
     {"mail", "platform", "a real email from one view: SMTP, or a file in the outbox", false},
     {"jobs", "platform", "work that outlives the request: a table, a lease, a retry", false},
     {"limits", "platform", "a rate limit that is one line, and a table that cannot grow", false},
-    {"pwa", "platform", "installable and offline: manifest, worker, cache keyed by the build", false},
+    {"pwa", "platform", "installable and offline: manifest, worker, cache keyed by the build",
+     false},
 };
 #define STDLIB_N ((i32)(sizeof STDLIB / sizeof STDLIB[0]))
 
@@ -8971,7 +9507,8 @@ static i32 api_stdlib_names(ApiSet *core) {
         hits++;
         break;
       }
-  for (i32 i = 0; i < st.n; i++) free(st.names[i].name);
+  for (i32 i = 0; i < st.n; i++)
+    free(st.names[i].name);
   free(st.names);
   return hits;
 }
@@ -8987,7 +9524,8 @@ static void api_module_counts(i32 *out) {
     snprintf(path, sizeof path, "%s/include/webc/%s.h", webc_prefix(), STDLIB[i].name);
     api_scan(path, STDLIB[i].name, &one);
     out[i] = one.n;
-    for (i32 j = 0; j < one.n; j++) free(one.names[j].name);
+    for (i32 j = 0; j < one.n; j++)
+      free(one.names[j].name);
     free(one.names);
   }
 }
@@ -9026,12 +9564,14 @@ static void stdlib_used_walk(const char *dir, i32 depth) {
 
 // Fill `g_used_hits` from the app's own sources. Returns how many modules it took.
 static i32 stdlib_scan_used(void) {
-  for (i32 i = 0; i < 32; i++) g_used_hits[i] = 0;
+  for (i32 i = 0; i < 32; i++)
+    g_used_hits[i] = 0;
   if (path_exists("src")) stdlib_used_walk("src", 0);
   if (path_exists("app")) stdlib_used_walk("app", 0);
   if (path_exists("tests")) stdlib_used_walk("tests", 0);
   i32 found = 0;
-  for (i32 i = 0; i < STDLIB_N; i++) found += g_used_hits[i] ? 1 : 0;
+  for (i32 i = 0; i < STDLIB_N; i++)
+    found += g_used_hits[i] ? 1 : 0;
   return found;
 }
 
@@ -9043,7 +9583,8 @@ static i32 header_lines(const char *mod) {
   char *text = read_all(path, &n);
   if (!text) return 0;
   i32 lines = 0;
-  for (i64 k = 0; k < n; k++) lines += text[k] == '\n';
+  for (i64 k = 0; k < n; k++)
+    lines += text[k] == '\n';
   free(text);
   return lines;
 }
@@ -9172,11 +9713,10 @@ static const char *stdlib_probe_call(const char *mod) {
 // Build the floor once: the browser half with no module at all. Everything else is a delta
 // against it, so a catalogue of twenty does not build the floor twenty times.
 static i64 stdlib_floor(const char *dir) {
-  static const char *floor_src =
-      "#include <webc/fe.h>\n"
-      "state(i64, n, 0);\n"
-      "view(Probe) { el(\"div\") { text(\"%lld\", get(n)); } }\n"
-      "client_main { mount(Probe, \"#root\"); return 0; }\n";
+  static const char *floor_src = "#include <webc/fe.h>\n"
+                                 "state(i64, n, 0);\n"
+                                 "view(Probe) { el(\"div\") { text(\"%lld\", get(n)); } }\n"
+                                 "client_main { mount(Probe, \"#root\"); return 0; }\n";
   bool was = g_quiet;
   g_quiet = true;
   i64 b = probe_bytes(nullptr, dir, floor_src, "probe_floor");
@@ -9241,8 +9781,7 @@ static int stdlib_check(const char *path, i32 *const deltas) {
                      (long long)deltas[i], limit);
               bad++;
             } else {
-              printf("%-34s %7lld B  budget <= %6ld B   ok\n", label, (long long)deltas[i],
-                     limit);
+              printf("%-34s %7lld B  budget <= %6ld B   ok\n", label, (long long)deltas[i], limit);
             }
           }
       }
@@ -9263,7 +9802,8 @@ static int cmd_size_modules(Config *c, const char *check_file) {
   snprintf(dir, sizeof dir, "%s/.webc/stdlib-size", c->root);
   mkdir_p(dir);
   i32 deltas[64];
-  for (i32 i = 0; i < 64; i++) deltas[i] = -1;
+  for (i32 i = 0; i < 64; i++)
+    deltas[i] = -1;
   g_quiet = true; // twenty probe apps: the table is the output, not the build log
   // the floor: the client half with no module at all, which is what every app already pays
   i64 floor_bytes = stdlib_floor(dir);
@@ -9301,7 +9841,6 @@ static int cmd_size_modules(Config *c, const char *check_file) {
   return 0;
 }
 
-
 // `webc add <module>` — the other half of `webc stdlib <module>`. That one tells you what a
 // module is; this one puts the two files it needs in your app: the stylesheet in `public/`, and
 // the two lines to paste. It copies the CSS because a sheet in the framework's `assets/` is not
@@ -9310,20 +9849,26 @@ static int cmd_add(i32 argc, char **argv) {
   const char *mod = nullptr;
   bool force = false, want_css = true;
   for (i32 i = 0; i < argc; i++) {
-    if (strcmp(argv[i], "--force") == 0) force = true;
-    else if (strcmp(argv[i], "--css") == 0) want_css = true;
-    else if (strcmp(argv[i], "--no-css") == 0) want_css = false;
-    else if (argv[i][0] != '-') mod = argv[i];
+    if (strcmp(argv[i], "--force") == 0)
+      force = true;
+    else if (strcmp(argv[i], "--css") == 0)
+      want_css = true;
+    else if (strcmp(argv[i], "--no-css") == 0)
+      want_css = false;
+    else if (argv[i][0] != '-')
+      mod = argv[i];
   }
   if (!mod) {
     fprintf(stderr, "webc: add what?\n  webc add table   one of:");
-    for (i32 i = 0; i < STDLIB_N; i++) fprintf(stderr, " %s", STDLIB[i].name);
+    for (i32 i = 0; i < STDLIB_N; i++)
+      fprintf(stderr, " %s", STDLIB[i].name);
     fprintf(stderr, "\n");
     return 1;
   }
   if (!stdlib_is(mod)) {
     fprintf(stderr, "webc: '%s' is not a standard-library module\n  try: ", mod);
-    for (i32 i = 0; i < STDLIB_N; i++) fprintf(stderr, "%s%s", i ? ", " : "", STDLIB[i].name);
+    for (i32 i = 0; i < STDLIB_N; i++)
+      fprintf(stderr, "%s%s", i ? ", " : "", STDLIB[i].name);
     fprintf(stderr, "\n");
     return 1;
   }
@@ -9404,8 +9949,7 @@ static int cmd_add(i32 argc, char **argv) {
   // the sheet lands in public/stdlib/, and the framework mounts public/ at /public — so the
   // href is /public/stdlib/<module>.css; a bare /stdlib/<module>.css is a 404 from the static
   // handler, as JSON, which a browser refuses as a stylesheet.
-  if (have_css)
-    printf("    head  <link rel=\"stylesheet\" href=\"/public/stdlib/%s.css\">\n", mod);
+  if (have_css) printf("    head  <link rel=\"stylesheet\" href=\"/public/stdlib/%s.css\">\n", mod);
   printf("\n    that is the whole install: no build step, no registry, no version pin.\n");
   if (have_css)
     printf("    the CSS is yours now — edit %s freely, it is not regenerated.\n\n", dst_path);
@@ -9498,7 +10042,8 @@ static bool scaffold_register_source(const char *path_in) {
   }
   // an empty set needs no comma
   const char *last = close;
-  while (last > open + 1 && (last[-1] == ' ' || last[-1] == '\n' || last[-1] == '\r')) last--;
+  while (last > open + 1 && (last[-1] == ' ' || last[-1] == '\n' || last[-1] == '\r'))
+    last--;
   bool empty = last == open + 1;
   buf_putstr(&out, (str){text, (size_t)(close - text)});
   buf_printf(&out, "%s\n    \"%s\"\n  ", empty ? "" : ",", path_in);
@@ -9514,8 +10059,8 @@ static bool scaffold_register_source(const char *path_in) {
 // write, and the test that proves a broadcast carries the newest document. The
 // client half is three lines the app already owns a place for, so they are
 // printed, not injected — `webc scaffold` never edits a file it did not write.
-static int scaffold_live(const char *mn, const char *tb, const char *snake,
-                          const char *label, const char *header, bool force, Arena *a) {
+static int scaffold_live(const char *mn, const char *tb, const char *snake, const char *label,
+                         const char *header, bool force, Arena *a) {
   char routes_path[256], test_path[256];
   snprintf(routes_path, sizeof routes_path, "src/live_%s.c", snake);
   snprintf(test_path, sizeof test_path, "tests/live_%s_test.c", snake);
@@ -9579,8 +10124,7 @@ static int scaffold_live(const char *mn, const char *tb, const char *snake,
              "  TestClient c = test_client();\n"
              "  %s row = {0};\n",
              mn, inc, mn);
-  if (label)
-    buf_printf(&t, "  row.%s = \"live scaffold\";\n", label);
+  if (label) buf_printf(&t, "  row.%s = \"live scaffold\";\n", label);
   buf_printf(&t,
              "  ASSERT_EQ(tc_post_json(c, \"/api/%s/save\", %s, &row).status, 200);\n"
              "  // the room holds the newest complete document — the bytes every tab gets\n"
@@ -9594,8 +10138,7 @@ static int scaffold_live(const char *mn, const char *tb, const char *snake,
              "  i64 before = db_count(%s);\n"
              "  %s row = {0};\n",
              tb, mn, tb, mn, mn);
-  if (label)
-    buf_printf(&t, "  row.%s = \"gone soon\";\n", label);
+  if (label) buf_printf(&t, "  row.%s = \"gone soon\";\n", label);
   // (a generator writing a generator: every specifier the *generated* file needs is
   // %% here — a bare %lld below was consumed by this buf_printf as an i64 and ate
   // the table-name argument with it, which is why this template once generated
@@ -9623,8 +10166,8 @@ static int scaffold_live(const char *mn, const char *tb, const char *snake,
 
   if (wrote_routes) scaffold_register_source(routes_path);
   if (!wrote_routes && !wrote_test) return 1;
-  info("scaffolded live %s: %s%s%s", mn, wrote_routes ? routes_path : "",
-       wrote_test ? " and " : "", wrote_test ? test_path : "");
+  info("scaffolded live %s: %s%s%s", mn, wrote_routes ? routes_path : "", wrote_test ? " and " : "",
+       wrote_test ? test_path : "");
   printf("\n  the client half — three lines in the app's own client file:\n"
          "\n"
          "    static void on_%s_doc(str json) { /* decode into the page's store */ }\n"
@@ -9647,9 +10190,12 @@ static int cmd_scaffold(i32 argc, char **argv) {
   const char *model = nullptr;
   bool force = false;
   for (i32 i = 0; i < argc; i++) {
-    if (strcmp(argv[i], "--force") == 0) force = true;
-    else if (argv[i][0] != '-') model = argv[i];
-    else die("usage: webc scaffold <Model> [--force]");
+    if (strcmp(argv[i], "--force") == 0)
+      force = true;
+    else if (argv[i][0] != '-')
+      model = argv[i];
+    else
+      die("usage: webc scaffold <Model> [--force]");
   }
   if (!model) die("usage: webc scaffold <Model> [--force]");
   // The model, from the process that has it.
@@ -9749,7 +10295,8 @@ static int cmd_scaffold(i32 argc, char **argv) {
       if (!text) continue;
       char needle[128];
       snprintf(needle, sizeof needle, "WEBC_MODEL(%s", mn);
-      if (memmem(text, (size_t)n, needle, strlen(needle))) snprintf(header, sizeof header, "%s", hp);
+      if (memmem(text, (size_t)n, needle, strlen(needle)))
+        snprintf(header, sizeof header, "%s", hp);
       free(text);
       if (header[0]) break;
     }
@@ -9783,7 +10330,8 @@ static int cmd_scaffold(i32 argc, char **argv) {
         i32 depth = 0;
         char *q = at + strlen("WEBC_MODEL");
         for (; *q; q++) {
-          if (*q == '(') depth++;
+          if (*q == '(')
+            depth++;
           else if (*q == ')' && --depth == 0) {
             q++;
             break;
@@ -9801,11 +10349,12 @@ static int cmd_scaffold(i32 argc, char **argv) {
     }
     if (d2) closedir(d2);
     if (decl[0]) {
-      buf_printf(&f,
-                 "// Copied from %s by `webc scaffold`, so this file stands alone. Two descriptors\n"
-                 "// with one name are one model to the registry; keep them in step, or move the\n"
-                 "// declaration into a header (src/models.h) and include it here instead.\n\n%s\n",
-                 where, decl);
+      buf_printf(
+          &f,
+          "// Copied from %s by `webc scaffold`, so this file stands alone. Two descriptors\n"
+          "// with one name are one model to the registry; keep them in step, or move the\n"
+          "// declaration into a header (src/models.h) and include it here instead.\n\n%s\n",
+          where, decl);
     } else {
       buf_printf(&f,
                  "// %s is not declared in any src/ file this command could read. Declare it here\n"
@@ -9895,7 +10444,9 @@ static int cmd_scaffold(i32 argc, char **argv) {
                "  if (q.n) ww_like(&w, %s, %s, q);\n",
                mn, search);
   else
-    buf_puts(&f, "  // no text field to search: add `ww_like(&w, " "…" ")` when there is one\n");
+    buf_puts(&f, "  // no text field to search: add `ww_like(&w, "
+                 "…"
+                 ")` when there is one\n");
   buf_printf(&f,
              "  WPager pg = {.page = query_i64(\"page\", 1), .limit = 50};\n"
              "  Vec%s *rows = db_page(%s, &w, &pg);\n"
@@ -9922,21 +10473,22 @@ static int cmd_scaffold(i32 argc, char **argv) {
              "  return page(v_%s_form, &fs);\n"
              "}\n",
              mn, snake, mn, mn, snake, mn, snake);
-  buf_printf(&f,
-             "\n// POST /admin/%s/save — parsed and validated by the model, then saved.\n"
-             "POST(\"/admin/%s/save\") {\n"
-             "  %s row = {0};\n"
-             "  if (!body_try(%s, &row)) {\n"
-             "    WForm fs;\n"
-             "    form_init(&fs, %s_modelof(), &row);\n"
-             "    werrs_add(&fs.errs, WC_AS_STR(wc_body_error_field()), WC_AS_STR(wc_body_error()));\n"
-             "    fs.submitted = true;\n"
-             "    return page_with(422, v_%s_form, &fs);\n"
-             "  }\n"
-             "  if (!db_try_save(%s, &row)) fail(422, \"a %s with that value already exists\");\n"
-             "  return redirect(\"/admin/%s\");\n"
-             "}\n",
-             mn, snake, mn, mn, mn, snake, mn, snake, snake);
+  buf_printf(
+      &f,
+      "\n// POST /admin/%s/save — parsed and validated by the model, then saved.\n"
+      "POST(\"/admin/%s/save\") {\n"
+      "  %s row = {0};\n"
+      "  if (!body_try(%s, &row)) {\n"
+      "    WForm fs;\n"
+      "    form_init(&fs, %s_modelof(), &row);\n"
+      "    werrs_add(&fs.errs, WC_AS_STR(wc_body_error_field()), WC_AS_STR(wc_body_error()));\n"
+      "    fs.submitted = true;\n"
+      "    return page_with(422, v_%s_form, &fs);\n"
+      "  }\n"
+      "  if (!db_try_save(%s, &row)) fail(422, \"a %s with that value already exists\");\n"
+      "  return redirect(\"/admin/%s\");\n"
+      "}\n",
+      mn, snake, mn, mn, mn, snake, mn, snake, snake);
   buf_printf(&f,
              "\n// POST /admin/%s/delete\n"
              "POST(\"/admin/%s/delete\") {\n"
@@ -9956,35 +10508,36 @@ static int cmd_scaffold(i32 argc, char **argv) {
   // that does not have to know how the app declares its models.
   Buf t;
   buf_init(&t, nullptr, 4096);
-  buf_printf(&t,
-             "// generated by `webc scaffold %s`; yours to edit.\n"
-             "//\n"
-             "// One test per route the scaffold wrote, with the test client: a cookie jar, a form\n"
-             "// body, and assertions about what the response *is*. The database is the in-memory\n"
-             "// one the boot below opens, so a run leaves nothing behind.\n"
-             "#include <webc/test.h>\n"
-             "\n"
-             "static void boot(void) {\n"
-             "  setenv(\"DATABASE_URL\", \"sqlite::memory:\", 1);\n"
-             "  webc_boot();\n"
-             "  db_default();\n"
-             "}\n"
-             "TEST_SETUP(boot);\n"
-             "\n"
-             "TEST(the_list_renders) {\n"
-             "  Response r = webc_test_request(\"GET\", \"/admin/%s\");\n"
-             "  ASSERT_STATUS(r, 200);\n"
-             "  ASSERT_HTML(r, \"table\");\n"
-             "}\n"
-             "\n"
-             "TEST(the_form_renders) {\n"
-             "  ASSERT_STATUS(webc_test_request(\"GET\", \"/admin/%s/new\"), 200);\n"
-             "}\n"
-             "\n"
-             "TEST(a_save_writes_the_row) {\n"
-             "  TestClient c = test_client();\n"
-             "  Response r = tc_post_body(c, \"/admin/%s/save\", str_lit(\"",
-             mn, snake, snake, snake);
+  buf_printf(
+      &t,
+      "// generated by `webc scaffold %s`; yours to edit.\n"
+      "//\n"
+      "// One test per route the scaffold wrote, with the test client: a cookie jar, a form\n"
+      "// body, and assertions about what the response *is*. The database is the in-memory\n"
+      "// one the boot below opens, so a run leaves nothing behind.\n"
+      "#include <webc/test.h>\n"
+      "\n"
+      "static void boot(void) {\n"
+      "  setenv(\"DATABASE_URL\", \"sqlite::memory:\", 1);\n"
+      "  webc_boot();\n"
+      "  db_default();\n"
+      "}\n"
+      "TEST_SETUP(boot);\n"
+      "\n"
+      "TEST(the_list_renders) {\n"
+      "  Response r = webc_test_request(\"GET\", \"/admin/%s\");\n"
+      "  ASSERT_STATUS(r, 200);\n"
+      "  ASSERT_HTML(r, \"table\");\n"
+      "}\n"
+      "\n"
+      "TEST(the_form_renders) {\n"
+      "  ASSERT_STATUS(webc_test_request(\"GET\", \"/admin/%s/new\"), 200);\n"
+      "}\n"
+      "\n"
+      "TEST(a_save_writes_the_row) {\n"
+      "  TestClient c = test_client();\n"
+      "  Response r = tc_post_body(c, \"/admin/%s/save\", str_lit(\"",
+      mn, snake, snake, snake);
   {
     bool first = true;
     for (i32 i = 0; fields && i < fields->n; i++) {
@@ -10034,12 +10587,18 @@ static int cmd_stdlib(i32 argc, char **argv) {
   const char *mod = nullptr, *css = nullptr;
   bool used = false, weigh = false, all = false, json = false;
   for (i32 i = 0; i < argc; i++) {
-    if (strcmp(argv[i], "--json") == 0) json = true;
-    else if (strcmp(argv[i], "--used") == 0) used = true;
-    else if (strcmp(argv[i], "--weigh") == 0) weigh = true;
-    else if (strcmp(argv[i], "--all") == 0) all = true;
-    else if (strcmp(argv[i], "--css") == 0) css = "1";
-    else if (argv[i][0] != '-') mod = argv[i];
+    if (strcmp(argv[i], "--json") == 0)
+      json = true;
+    else if (strcmp(argv[i], "--used") == 0)
+      used = true;
+    else if (strcmp(argv[i], "--weigh") == 0)
+      weigh = true;
+    else if (strcmp(argv[i], "--all") == 0)
+      all = true;
+    else if (strcmp(argv[i], "--css") == 0)
+      css = "1";
+    else if (argv[i][0] != '-')
+      mod = argv[i];
   }
 
   if (used && json) {
@@ -10077,10 +10636,11 @@ static int cmd_stdlib(i32 argc, char **argv) {
       if (i) buf_puts(&j, ",");
       buf_puts(&j, "{\"name\":");
       jputs(&j, STDLIB[i].name);
-      buf_printf(&j, ",\"tier\":\"%s\",\"lines\":%d,\"used\":%s,\"browser_bytes\":%s,"
-                     "\"what\":",
-                 STDLIB[i].tier, header_lines(STDLIB[i].name),
-                 g_used_hits[i] ? "true" : "false", STDLIB[i].client ? "true" : "false");
+      buf_printf(&j,
+                 ",\"tier\":\"%s\",\"lines\":%d,\"used\":%s,\"browser_bytes\":%s,"
+                 "\"what\":",
+                 STDLIB[i].tier, header_lines(STDLIB[i].name), g_used_hits[i] ? "true" : "false",
+                 STDLIB[i].client ? "true" : "false");
       jputs(&j, STDLIB[i].what);
       buf_puts(&j, "}");
     }
@@ -10103,7 +10663,8 @@ static int cmd_stdlib(i32 argc, char **argv) {
       fprintf(stderr, "webc: could not build the size probe (is wasi-sdk installed?)\n");
       return 1;
     }
-    printf("\n  \033[1mthe standard library\033[0m — opt-in headers, none of them in the floor\n\n");
+    printf(
+        "\n  \033[1mthe standard library\033[0m — opt-in headers, none of them in the floor\n\n");
     if (weigh)
       printf("    %-10s %-12s %-6s %10s  %s\n", "module", "tier", "lines", "gzip", "what");
     else
@@ -10115,15 +10676,15 @@ static int cmd_stdlib(i32 argc, char **argv) {
       i32 lines = header_lines(STDLIB[i].name);
       if (g_used_hits[i]) used_lines += lines;
       if (!weigh) {
-        printf("    %-10s %-12s %-6d %s\n", STDLIB[i].name, STDLIB[i].tier, lines,
-               STDLIB[i].what);
+        printf("    %-10s %-12s %-6d %s\n", STDLIB[i].name, STDLIB[i].tier, lines, STDLIB[i].what);
         continue;
       }
       bool want = all || g_used_hits[i];
       char one[32] = "—";
       if (want) {
         i64 w = stdlib_weight(dir, floor_bytes, STDLIB[i].name);
-        if (w < 0) snprintf(one, sizeof one, "n/a");
+        if (w < 0)
+          snprintf(one, sizeof one, "n/a");
         else {
           human_size(one, sizeof one, w);
           taken += w;
@@ -10163,7 +10724,8 @@ static int cmd_stdlib(i32 argc, char **argv) {
 
   if (!stdlib_is(mod)) {
     fprintf(stderr, "webc: '%s' is not a standard-library module\n  try: ", mod);
-    for (i32 i = 0; i < STDLIB_N; i++) fprintf(stderr, "%s%s", i ? ", " : "", STDLIB[i].name);
+    for (i32 i = 0; i < STDLIB_N; i++)
+      fprintf(stderr, "%s%s", i ? ", " : "", STDLIB[i].name);
     fprintf(stderr, "\n");
     return 1;
   }
@@ -10215,7 +10777,8 @@ static int cmd_stdlib(i32 argc, char **argv) {
       const char *s0 = p;
       const char *paren = memchr(p, '(', len);
       const char *end = is_def ? p + 8 : (paren ? paren : p + len);
-      while (end > s0 && (end[-1] == ' ' || end[-1] == '*')) end--;
+      while (end > s0 && (end[-1] == ' ' || end[-1] == '*'))
+        end--;
       printf("    %.*s\n", (int)(end - s0), s0);
     }
     if (!eol) break;
@@ -10252,7 +10815,8 @@ void api_search_json(Buf *j, const char *query, i32 limit) {
         if (nl) *nl = 0;
         line_no++;
         char *p = l;
-        while (*p == ' ') p++;
+        while (*p == ' ')
+          p++;
         // The doc sentence is the first line of the `//` block above the declaration: one
         // sentence per subject is the house style, and a block that runs to three lines is
         // the framework explaining itself, which is far better than the last line of it.
@@ -10260,7 +10824,8 @@ void api_search_json(Buf *j, const char *query, i32 limit) {
         if (comment) {
           if (!in_comment) {
             snprintf(doc, sizeof doc, "%s", p + 2);
-            while (doc[0] == ' ') memmove(doc, doc + 1, strlen(doc));
+            while (doc[0] == ' ')
+              memmove(doc, doc + 1, strlen(doc));
             in_comment = true;
           }
         } else if (*p) {
@@ -10300,7 +10865,8 @@ i32 api_search_text(const char *query, i32 limit) {
     p += 11;
     const char *he = strchr(p, '"');
     char header[128] = "";
-    if (he && (size_t)(he - p) < sizeof header) snprintf(header, sizeof header, "%.*s", (int)(he - p), p);
+    if (he && (size_t)(he - p) < sizeof header)
+      snprintf(header, sizeof header, "%.*s", (int)(he - p), p);
     const char *ln = strstr(he ? he : p, "\"line\":");
     i32 line = ln ? atoi(ln + 7) : 0;
     const char *ds = strstr(ln ? ln : p, "\"declaration\":\"");
@@ -10308,7 +10874,8 @@ i32 api_search_text(const char *query, i32 limit) {
     if (ds) {
       ds += 15;
       const char *de = ds;
-      while (*de && !(*de == '"' && de[-1] != '\\')) de++;
+      while (*de && !(*de == '"' && de[-1] != '\\'))
+        de++;
       snprintf(decl, sizeof decl, "%.*s", (int)(de - ds), ds);
     }
     const char *ocs = strstr(ds ? ds : p, "\"doc\":\"");
@@ -10316,7 +10883,8 @@ i32 api_search_text(const char *query, i32 limit) {
     if (ocs) {
       ocs += 7;
       const char *oe = ocs;
-      while (*oe && !(*oe == '"' && oe[-1] != '\\')) oe++;
+      while (*oe && !(*oe == '"' && oe[-1] != '\\'))
+        oe++;
       snprintf(doc, sizeof doc, "%.*s", (int)(oe - ocs), ocs);
     }
     printf("  %s%s:%d%s\n", g_d, header, line, g_x);
@@ -10332,6 +10900,373 @@ i32 api_search_text(const char *query, i32 limit) {
   }
   printf("\n");
   buf_free(&j);
+  return 0;
+}
+
+// ---------------------------------------------------------------- webc proto
+//
+// A `.proto` is a data format and a decoder is arithmetic on it. Handing the arithmetic to a
+// human — "field 6 is deltaOpen, a sint64" — is the same failure round 3 named silent
+// corruption, one layer down: the wrong number decodes to an empty struct and nobody notices
+// until the strategy trades nothing (dx spec 4.15).
+//
+// This reads the subset an API definition actually uses — proto2 and proto3 messages, enums,
+// repeated/optional/required, nested messages — and writes tables. It is not a compiler: no
+// services, no `Any`, no JSON mapping, and no codec for the wasm half.
+
+typedef struct PbField {
+  char name[64], type[64];
+  u32 num;
+  char presence[16]; // "singular", "optional", "required", "repeated"
+  bool is_enum;
+} PbField;
+
+typedef struct PbEnumVal {
+  char name[64];
+  i32 value;
+} PbEnumVal;
+
+typedef struct PbEnum {
+  char name[64];
+  PbEnumVal vals[128];
+  i32 n;
+} PbEnum;
+
+typedef struct PbMsg {
+  char name[64];
+  PbField f[128];
+  i32 n;
+} PbMsg;
+
+typedef struct PbFile {
+  char package[96];
+  PbMsg msg[128];
+  i32 nmsg;
+  PbEnum en[64];
+  i32 nen;
+} PbFile;
+
+static const char *pb_scalar_kind(const char *t, const char **wire) {
+  struct K {
+    const char *name, *kind, *wire;
+  };
+  static const struct K kinds[] = {
+      {"int32", "WC_PB_KIND_I32", "WC_PB_VARINT"},  {"sint32", "WC_PB_KIND_I32", "WC_PB_VARINT"},
+      {"sfixed32", "WC_PB_KIND_I32", "WC_PB_32"},   {"int64", "WC_PB_KIND_I64", "WC_PB_VARINT"},
+      {"sint64", "WC_PB_KIND_I64", "WC_PB_VARINT"}, {"sfixed64", "WC_PB_KIND_I64", "WC_PB_64"},
+      {"uint32", "WC_PB_KIND_U32", "WC_PB_VARINT"}, {"fixed32", "WC_PB_KIND_U32", "WC_PB_32"},
+      {"uint64", "WC_PB_KIND_U64", "WC_PB_VARINT"}, {"fixed64", "WC_PB_KIND_U64", "WC_PB_64"},
+      {"bool", "WC_PB_KIND_BOOL", "WC_PB_VARINT"},  {"float", "WC_PB_KIND_F32", "WC_PB_32"},
+      {"double", "WC_PB_KIND_F64", "WC_PB_64"},     {"string", "WC_PB_KIND_TEXT", "WC_PB_LEN"},
+      {"bytes", "WC_PB_KIND_BYTES", "WC_PB_LEN"},
+  };
+  for (size_t i = 0; i < WC_COUNTOF(kinds); i++)
+    if (!strcmp(t, kinds[i].name)) {
+      *wire = kinds[i].wire;
+      return kinds[i].kind;
+    }
+  return nullptr;
+}
+
+static const PbEnum *pb_enum_of(const PbFile *p, const char *name) {
+  for (i32 i = 0; i < p->nen; i++)
+    if (!strcmp(p->en[i].name, name)) return &p->en[i];
+  return nullptr;
+}
+
+// The tokenizer the whole pass shares: identifiers, numbers, strings and punctuation, with
+// `//` and `/* */` comments dropped (a `.proto` documents every field, so comments are the
+// bulk of the file).
+static char *pb_next_tok(char **p) {
+  static char tok[256];
+  char *s = *p;
+  for (;;) {
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
+      s++;
+    if (s[0] == '/' && s[1] == '/') {
+      while (*s && *s != '\n')
+        s++;
+      continue;
+    }
+    if (s[0] == '/' && s[1] == '*') {
+      s += 2;
+      while (*s && !(s[0] == '*' && s[1] == '/'))
+        s++;
+      if (*s) s += 2;
+      continue;
+    }
+    break;
+  }
+  if (!*s) {
+    *p = s;
+    return nullptr;
+  }
+  size_t n = 0;
+  if (isalnum((unsigned char)*s) || *s == '_' || *s == '.') {
+    while ((isalnum((unsigned char)*s) || *s == '_' || *s == '.') && n + 1 < sizeof tok)
+      tok[n++] = *s++;
+  } else {
+    tok[n++] = *s++;
+  }
+  tok[n] = 0;
+  *p = s;
+  return tok;
+}
+
+// One message or enum body, after its name and `{`. Nested definitions are their own tables
+// (a decoder addresses them by name) and do not interrupt the outer body's fields.
+static void pb_body(PbFile *out, char **p, PbMsg *msg, PbEnum *en) {
+  char *t;
+  while ((t = pb_next_tok(p))) {
+    if (!strcmp(t, "}")) return;
+    if (!strcmp(t, ";")) continue;
+    if (!strcmp(t, "message") || !strcmp(t, "enum")) {
+      bool nested_enum = t[0] == 'e';
+      char name[64] = "";
+      char *nm = pb_next_tok(p);
+      if (nm) snprintf(name, sizeof name, "%s", nm);
+      while ((t = pb_next_tok(p)) && strcmp(t, "{")) { /* options before the body */
+      }
+      if (!name[0]) return;
+      if (nested_enum) {
+        if (out->nen >= (i32)WC_COUNTOF(out->en)) return;
+        PbEnum *ne = &out->en[out->nen++];
+        snprintf(ne->name, sizeof ne->name, "%s", name);
+        pb_body(out, p, nullptr, ne);
+      } else {
+        if (out->nmsg >= (i32)WC_COUNTOF(out->msg)) return;
+        PbMsg *nm2 = &out->msg[out->nmsg++];
+        snprintf(nm2->name, sizeof nm2->name, "%s", name);
+        pb_body(out, p, nm2, nullptr);
+      }
+      continue;
+    }
+    if (en) {
+      // NAME = 1;  (every token is copied out at once: the tokenizer hands back one buffer)
+      char vname[64];
+      snprintf(vname, sizeof vname, "%s", t);
+      char *eqt = pb_next_tok(p);
+      char eq[8] = "";
+      if (eqt) snprintf(eq, sizeof eq, "%s", eqt);
+      char *numt = pb_next_tok(p);
+      char num[16] = "";
+      if (numt) snprintf(num, sizeof num, "%s", numt);
+      if (!eqt || strcmp(eq, "=") || !numt) return;
+      if (en->n < (i32)WC_COUNTOF(en->vals)) {
+        snprintf(en->vals[en->n].name, sizeof en->vals[0].name, "%s", vname);
+        en->vals[en->n++].value = atoi(num);
+      }
+      while ((t = pb_next_tok(p)) && strcmp(t, ";")) {
+      }
+      continue;
+    }
+    char presence[16] = "singular";
+    if (!strcmp(t, "repeated")) {
+      snprintf(presence, sizeof presence, "repeated");
+      t = pb_next_tok(p);
+    } else if (!strcmp(t, "optional")) {
+      snprintf(presence, sizeof presence, "optional");
+      t = pb_next_tok(p);
+    } else if (!strcmp(t, "required")) {
+      snprintf(presence, sizeof presence, "required");
+      t = pb_next_tok(p);
+    }
+    if (!t) return;
+    char ftype[64];
+    snprintf(ftype, sizeof ftype, "%s", t);
+    char fname[64] = "", eq[8] = "", num[16] = "";
+    char *ft = pb_next_tok(p);
+    if (ft) snprintf(fname, sizeof fname, "%s", ft);
+    ft = pb_next_tok(p);
+    if (ft) snprintf(eq, sizeof eq, "%s", ft);
+    ft = pb_next_tok(p);
+    if (ft) snprintf(num, sizeof num, "%s", ft);
+    if (!fname[0] || strcmp(eq, "=") || !num[0]) return;
+    if (msg && msg->n < (i32)WC_COUNTOF(msg->f)) {
+      PbField *f = &msg->f[msg->n++];
+      snprintf(f->name, sizeof f->name, "%s", fname);
+      snprintf(f->type, sizeof f->type, "%s", ftype);
+      snprintf(f->presence, sizeof f->presence, "%s", presence);
+      f->num = (u32)atoi(num);
+      f->is_enum = pb_enum_of(out, ftype) != nullptr;
+    }
+    // the rest of the statement: field options, then `;`
+    while ((t = pb_next_tok(p)) && strcmp(t, ";")) {
+    }
+  }
+}
+
+static bool pb_parse(const char *path, PbFile *out) {
+  i64 n = 0;
+  char *text = read_all(path, &n);
+  if (!text) {
+    fprintf(stderr, "webc proto: cannot read %s\n", path);
+    return false;
+  }
+  memset(out, 0, sizeof *out);
+  char *p = text;
+  char *t;
+  while ((t = pb_next_tok(&p))) {
+    if (!strcmp(t, "package")) {
+      char *name = pb_next_tok(&p);
+      if (name) snprintf(out->package, sizeof out->package, "%s", name);
+      continue;
+    }
+    if (!strcmp(t, "message") || !strcmp(t, "enum")) {
+      bool is_enum = t[0] == 'e';
+      char name[64] = "";
+      char *nm = pb_next_tok(&p);
+      if (nm) snprintf(name, sizeof name, "%s", nm);
+      while ((t = pb_next_tok(&p)) && strcmp(t, "{")) { /* options before the body */
+      }
+      if (!name[0]) break;
+      if (is_enum) {
+        if (out->nen >= (i32)WC_COUNTOF(out->en)) break;
+        PbEnum *ne = &out->en[out->nen++];
+        snprintf(ne->name, sizeof ne->name, "%s", name);
+        pb_body(out, &p, nullptr, ne);
+      } else {
+        if (out->nmsg >= (i32)WC_COUNTOF(out->msg)) break;
+        PbMsg *ms = &out->msg[out->nmsg++];
+        snprintf(ms->name, sizeof ms->name, "%s", name);
+        pb_body(out, &p, ms, nullptr);
+      }
+    }
+  }
+  free(text);
+  return true;
+}
+
+// The generated file's contract: a header that says where it came from and what the source
+// hashed to, then one table per message and one per enum. `webc check` compares the hash, so a
+// `.proto` that moved one field number cannot leave a stale table in the tree.
+static bool pb_emit(const PbFile *f, const char *in_path, const char *out_path) {
+  i64 n = 0;
+  char *raw = read_all(in_path, &n);
+  if (!raw) return false;
+  u8 dig[32];
+  sha256(raw, (size_t)n, dig);
+  free(raw);
+  char hex[65];
+  for (i32 i = 0; i < 32; i++)
+    snprintf(hex + i * 2, 3, "%02x", dig[i]);
+
+  Buf b;
+  buf_init(&b, nullptr, 1 << 16);
+  buf_printf(&b,
+             "// SPDX-License-Identifier: Apache-2.0\n"
+             "// Generated by `webc proto` — edit the .proto, not this file.\n"
+             "// webc:proto %s sha256:%s\n"
+             "#include <webc/proto.h>\n\n",
+             in_path, hex);
+  // enums first: a message field names one, so the tables read top-down
+  for (i32 e = 0; e < f->nen; e++) {
+    const PbEnum *en = &f->en[e];
+    buf_printf(&b, "static const WProtoEnumVal %s_values[] = {\n", en->name);
+    for (i32 v = 0; v < en->n; v++)
+      buf_printf(&b, "    {\"%s\", %d},\n", en->vals[v].name, en->vals[v].value);
+    buf_printf(&b, "};\nconst WProtoEnum %s_enum = {\"%s\", %s_values, %d};\n\n", en->name,
+               en->name, en->name, en->n);
+  }
+  for (i32 m = 0; m < f->nmsg; m++) {
+    const PbMsg *msg = &f->msg[m];
+    if (!msg->n) continue;
+    buf_printf(&b, "static const WProtoField %s_fields[] = {\n", msg->name);
+    for (i32 k = 0; k < msg->n; k++) {
+      const PbField *fl = &msg->f[k];
+      const char *wire = "WC_PB_LEN";
+      const char *kind = pb_scalar_kind(fl->type, &wire);
+      if (!kind) kind = fl->is_enum ? "WC_PB_KIND_ENUM" : "WC_PB_KIND_MSG";
+      buf_printf(&b,
+                 "    {.num = %u, .wire = %s, .kind = %s, .presence = WC_PB_%s, .name = \"%s\", "
+                 ".type = \"%s\"},\n",
+                 fl->num, wire, kind,
+                 !strcmp(fl->presence, "required")   ? "REQUIRED"
+                 : !strcmp(fl->presence, "optional") ? "OPTIONAL"
+                 : !strcmp(fl->presence, "repeated") ? "REPEATED"
+                                                     : "SINGULAR",
+                 fl->name, fl->type);
+    }
+    buf_printf(&b, "};\nconst WProtoMsg %s_msg = {\"%s\", %s_fields, %d};\n\n", msg->name,
+               msg->name, msg->name, msg->n);
+  }
+  FILE *out = fopen(out_path, "wb");
+  if (!out) {
+    fprintf(stderr, "webc proto: cannot write %s\n", out_path);
+    buf_free(&b);
+    return false;
+  }
+  fwrite(buf_cstr(&b), 1, b.n, out);
+  fclose(out);
+  buf_free(&b);
+  return true;
+}
+
+// `webc proto --in api.proto --out src/proto_tables.c` (or `--check` to compare the table in
+// the tree with the .proto it claims to come from).
+static int cmd_proto(i32 argc, char **argv) {
+  const char *in = nullptr, *out = nullptr;
+  bool check = false;
+  for (i32 i = 0; i < argc; i++) {
+    if (!strcmp(argv[i], "--in") && i + 1 < argc)
+      in = argv[++i];
+    else if (!strcmp(argv[i], "--out") && i + 1 < argc)
+      out = argv[++i];
+    else if (!strcmp(argv[i], "--check"))
+      check = true;
+  }
+  if (!in) {
+    fprintf(stderr, "webc proto: --in <file.proto> [--out <file.c>] [--check]\n");
+    return 1;
+  }
+  PbFile f;
+  if (!pb_parse(in, &f)) return 1;
+  if (check) {
+    if (!out) {
+      fprintf(stderr, "webc proto --check: --out <generated.c> names the table to compare\n");
+      return 1;
+    }
+    i64 gn = 0;
+    char *gen = read_all(out, &gn);
+    if (!gen) {
+      fprintf(stderr, "webc proto: %s is missing — run `webc proto --in %s --out %s`\n", out, in,
+              out);
+      return 1;
+    }
+    i64 rn = 0;
+    char *raw = read_all(in, &rn);
+    u8 dig[32];
+    if (raw) sha256(raw, (size_t)rn, dig);
+    free(raw);
+    char hex[80];
+    for (i32 i = 0; i < 32; i++)
+      snprintf(hex + i * 2, 3, "%02x", dig[i]);
+    bool ok = strstr(gen, hex) != nullptr;
+    free(gen);
+    if (!ok) {
+      fprintf(stderr,
+              "webc proto: %s is older than %s — the field numbers may have moved: run "
+              "`webc proto --in %s --out %s`\n",
+              out, in, in, out);
+      return 1;
+    }
+    printf("  proto          %s is up to date (%d messages, %d enums)\n", out, f.nmsg, f.nen);
+    return 0;
+  }
+  if (!out) {
+    // `webc proto --in x.proto` with no --out: the shape, for a reader deciding to use it
+    printf("%s: package %s, %d message%s, %d enum%s\n", in, f.package[0] ? f.package : "(none)",
+           f.nmsg, f.nmsg == 1 ? "" : "s", f.nen, f.nen == 1 ? "" : "s");
+    for (i32 m = 0; m < f.nmsg; m++) {
+      printf("  message %s (%d fields)\n", f.msg[m].name, f.msg[m].n);
+      for (i32 k = 0; k < f.msg[m].n; k++)
+        printf("    %-4u %-10s %-20s %s\n", f.msg[m].f[k].num, f.msg[m].f[k].type,
+               f.msg[m].f[k].name, f.msg[m].f[k].presence);
+    }
+    return 0;
+  }
+  if (!pb_emit(&f, in, out)) return 1;
+  printf("  proto          %s -> %s (%d messages, %d enums)\n", in, out, f.nmsg, f.nen);
   return 0;
 }
 
@@ -10393,7 +11328,8 @@ static int cmd_api(bool write_manifest, bool verbose, bool json, const char *que
     buf_puts(&j, "]}\n");
     printf("%s", buf_cstr(&j));
     buf_free(&j);
-    for (i32 i = 0; i < s.n; i++) free(s.names[i].name);
+    for (i32 i = 0; i < s.n; i++)
+      free(s.names[i].name);
     free(s.names);
     return 0;
   }
@@ -10420,8 +11356,9 @@ static int cmd_api(bool write_manifest, bool verbose, bool json, const char *que
         char *nl = strchr(line, '\n');
         if (nl) *nl = 0;
         bool generated = !strncmp(line, "# webc api ", 11) || !strncmp(line, "# of those, ", 12) ||
-                         !strncmp(line, "# written by ", 13) || !strncmp(line, "# A name that ", 14) ||
-                         !strncmp(line, "# added ", 8) || !strncmp(line, "# module ", 9);
+                         !strncmp(line, "# written by ", 13) ||
+                         !strncmp(line, "# A name that ", 14) || !strncmp(line, "# added ", 8) ||
+                         !strncmp(line, "# module ", 9);
         if (!generated && (line[0] == 0 || (line[0] == '#' && line[1] == ' ')))
           buf_printf(&man, "%s\n", line);
         line = nl ? nl + 1 : nullptr;
@@ -10437,9 +11374,11 @@ static int cmd_api(bool write_manifest, bool verbose, bool json, const char *que
     for (i32 i = 0; i < STDLIB_N && i < 64; i++)
       buf_printf(&man, "# module %s %d\n", STDLIB[i].name, counts[i]);
   }
-  for (i32 i = 0; i < s.n; i++) buf_printf(&man, "%s\n", s.names[i].name);
+  for (i32 i = 0; i < s.n; i++)
+    buf_printf(&man, "%s\n", s.names[i].name);
 
-  for (i32 i = 0; i < s.n; i++) free(s.names[i].name);
+  for (i32 i = 0; i < s.n; i++)
+    free(s.names[i].name);
   free(s.names);
 
   // `api.txt` at the project root, not inside `.webc/`: the manifest is a *policy* the app
@@ -10449,9 +11388,10 @@ static int cmd_api(bool write_manifest, bool verbose, bool json, const char *que
   if (write_manifest) {
     mkdirs(".webc");
     write_file(path, buf_cstr(&man));
-    printf("\033[1mapi\033[0m %d names (%d macros, %d prototypes, %d headers, %d unprefixed macros)\n"
-           "      wrote %s  (%d core names, %d shelf names)\n",
-           s.n, s.macros, s.protos, headers, unprefixed_macros, path, core, shelf);
+    printf(
+        "\033[1mapi\033[0m %d names (%d macros, %d prototypes, %d headers, %d unprefixed macros)\n"
+        "      wrote %s  (%d core names, %d shelf names)\n",
+        s.n, s.macros, s.protos, headers, unprefixed_macros, path, core, shelf);
     buf_free(&man);
     return 0;
   }
@@ -10459,10 +11399,11 @@ static int cmd_api(bool write_manifest, bool verbose, bool json, const char *que
   i64 old_n = 0;
   char *old = read_all(path, &old_n);
   if (!old) {
-    printf("\033[1mapi\033[0m %d names (%d macros, %d prototypes, %d headers, %d unprefixed macros)\n"
-           "      %d core + %d shelf\n"
-           "      no manifest — run `webc api --write` to record this surface\n",
-           s.n, s.macros, s.protos, headers, unprefixed_macros, core, shelf);
+    printf(
+        "\033[1mapi\033[0m %d names (%d macros, %d prototypes, %d headers, %d unprefixed macros)\n"
+        "      %d core + %d shelf\n"
+        "      no manifest — run `webc api --write` to record this surface\n",
+        s.n, s.macros, s.protos, headers, unprefixed_macros, core, shelf);
     buf_free(&man);
     return 0;
   }
@@ -10472,7 +11413,8 @@ static int cmd_api(bool write_manifest, bool verbose, bool json, const char *que
   i32 added = 0, removed = 0;
   {
     const char *p = strchr(man.p, '\n'); // skip the manifest's own comment block
-    while (p && p[1] == '#') p = strchr(p + 1, '\n');
+    while (p && p[1] == '#')
+      p = strchr(p + 1, '\n');
     while (p && *p) {
       p++;
       const char *e2 = strchr(p, '\n');
@@ -10492,7 +11434,8 @@ static int cmd_api(bool write_manifest, bool verbose, bool json, const char *que
       p = e2;
     }
     p = strchr(old, '\n');
-    while (p && p[1] == '#') p = strchr(p + 1, '\n');
+    while (p && p[1] == '#')
+      p = strchr(p + 1, '\n');
     while (p && *p) {
       p++;
       const char *e2 = strchr(p, '\n');
@@ -10551,13 +11494,13 @@ static int cmd_api(bool write_manifest, bool verbose, bool json, const char *que
            "pick-and-choose; raise its line in api.txt on purpose\n",
            grew_name, grew_by);
   if (shrunk)
-    printf("      \033[2m%d shelf names gone — rewrite the manifest to lock the smaller shelf\033[0m\n",
+    printf("      \033[2m%d shelf names gone — rewrite the manifest to lock the smaller "
+           "shelf\033[0m\n",
            shrunk);
   free(old);
   buf_free(&man);
   return ok && grew == 0 ? 0 : 1;
 }
-
 
 // ---------------------------------------------------------------- lint
 //
@@ -10590,15 +11533,18 @@ static const LintRule LINT_RULES[] = {
     {"json_str(", "a JSON body from a str", "json(200, s)", LINT_ALL},
     {"json_vec(", "a JSON array that needed its type spelled", "json_list(200, rows)", LINT_ALL},
     {"json_error(", "an error body", "res_error(404, \"not_found\", \"...\")", LINT_ALL},
-    {"head_html(fmt(\"<script", "a <script> body built by hand", "head_ld(ld_blog_posting(...))", LINT_ALL},
+    {"head_html(fmt(\"<script", "a <script> body built by hand", "head_ld(ld_blog_posting(...))",
+     LINT_ALL},
     {"res_ssr(", "the long render call", "page(View, ctx)", LINT_ALL},
     {"res_page(", "the long render call", "page(View, ctx)", LINT_ALL},
     {"res_page_auto(", "the long render call", "page(View, ctx)", LINT_ALL},
-    {"view_as(", "a second way to name a view", "declare_view(Name, Ctx); + view(Name, Ctx *c)", LINT_ALL},
+    {"view_as(", "a second way to name a view", "declare_view(Name, Ctx); + view(Name, Ctx *c)",
+     LINT_ALL},
     {"VIEW_CTX(", "a second way to declare a view", "declare_view(Name, Ctx)", LINT_ALL},
     {"mount_ctx(", "a second way to mount", "mount(View, ctx, \"#root\")", LINT_ALL},
     {"raw(", "a second name for authored markup", "markup(\"<svg ...>\")", LINT_ALL},
-    {"respond_model(", "the four-way response macro", "(wc_body_is_form() ? redirect(\"/\") : json(200, T, p))", LINT_ALL},
+    {"respond_model(", "the four-way response macro",
+     "(wc_body_is_form() ? redirect(\"/\") : json(200, T, p))", LINT_ALL},
     {"WEBC_VEC_DEFINE", "a hand-named vector", "Vec(T)", LINT_ALL},
     {"WEBC_VEC_DECLARE", "a hand-named vector", "Vec(T)", LINT_ALL},
     {"webc/webc.h", "the do-everything include", "<webc/server.h> or <webc/frontend.h>", LINT_ALL},
@@ -10619,7 +11565,8 @@ static const LintRule LINT_RULES[] = {
     {"arena_alloc(", "allocating by hand", "fmt_s(), text_copy(), persist()", LINT_ALL},
     {"arena_new", "an arena in app code",
      "the scope arena; task_arena() in a task; arena_new only when arena_destroy is on every "
-     "return path", LINT_ALL},
+     "return path",
+     LINT_ALL},
     {"wc_arena_get", "asking which arena is current",
      "wc_arena_cur (the thread's arena) or task_arena() in a task body", LINT_ALL},
     // ---- the target and the protocol
@@ -10645,6 +11592,216 @@ static i32 g_lint_hits;
 // to write instead — so the same table serves a person reading a terminal and an agent
 // reading data.
 static Buf *g_lint_hits_json;
+
+// ---- the names the framework owns (dx spec 4.4)
+//
+// A function-like macro is a name an app may not define. `static void render(void)` compiles
+// to `too few arguments to function 'render'` pointing at include/webc/http.h, because the
+// compiler read the *definition* as a call to the macro; `bind` and `select` are the same
+// trap from `<sys/socket.h>` and `<sys/select.h>`. The table lives in the headers themselves,
+// so it cannot rot, and `webc lint --reserved` prints it for someone who has no failing build
+// in front of them yet.
+typedef struct ReservedName {
+  char name[64];
+  char header[48]; // "webc/dom.h"
+  int line;
+  char exp[80]; // the expansion, collapsed — the third column of the doc
+} ReservedName;
+static ReservedName *g_res; // grown as the headers are read: ~900 macros live in include/webc
+static i32 g_res_n, g_res_cap;
+static bool g_res_loaded;
+
+static void reserved_add(const char *header, int line, const char *name, size_t n,
+                         const char *exp) {
+  if (!n || n >= 64) return;
+  if (g_res_n == g_res_cap) {
+    g_res_cap = g_res_cap ? g_res_cap * 2 : 256;
+    g_res = realloc(g_res, (size_t)g_res_cap * sizeof *g_res);
+  }
+  ReservedName *r = &g_res[g_res_n++];
+  memcpy(r->name, name, n);
+  r->name[n] = 0;
+  snprintf(r->header, sizeof r->header, "%s", header);
+  r->line = line;
+  // whitespace collapsed, `|` escaped: this line is a markdown table cell, and a macro that
+  // continues onto the next line stops at the backslash
+  size_t o = 0;
+  while (*exp == ' ' || *exp == '\t')
+    exp++;
+  for (const char *p = exp; *p && *p != '\n' && o + 2 < sizeof r->exp; p++) {
+    if (*p == '\\') {
+      continue; // a line continuation is the macro's layout, not its body
+    } else if (*p == '|') {
+      r->exp[o++] = '\\';
+      r->exp[o++] = '|';
+    } else if (*p == '\t') {
+      if (o && r->exp[o - 1] != ' ') r->exp[o++] = ' ';
+    } else if (*p != ' ' || (o && r->exp[o - 1] != ' ')) {
+      r->exp[o++] = *p;
+    }
+  }
+  while (o && (r->exp[o - 1] == ' ' || r->exp[o - 1] == '\\'))
+    o--;
+  r->exp[o] = 0;
+  if (!o) snprintf(r->exp, sizeof r->exp, "a body on the next line");
+}
+
+static int reserved_header_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void reserved_scan_header(const char *dir, const char *file) {
+  char path[1200], shown[64];
+  snprintf(path, sizeof path, "%s/%s", dir, file);
+  snprintf(shown, sizeof shown, "webc/%s", file);
+  i64 n = 0;
+  char *text = read_all(path, &n);
+  if (!text) return;
+  int line = 1;
+  for (char *p = text; *p; p++) {
+    if (*p == '\n') {
+      line++;
+      continue;
+    }
+    if (*p != '#' || (p != text && p[-1] != '\n')) continue;
+    if (strncmp(p, "#define ", 8) != 0) continue;
+    const char *name = p + 8;
+    const char *e = name;
+    while (*e && (isalnum((unsigned char)*e) || *e == '_'))
+      e++;
+    // function-like only: `#define x(...)`, not `#define x (...)` — an object-like macro
+    // cannot swallow a call, so it cannot shadow one.
+    if (e == name || *e != '(') continue;
+    const char *close = strchr(e, ')');
+    if (!close) continue;
+    // The expansion, first line only: half of the interesting macros put their body on the
+    // next line, and carrying a 40-line body into a table cell makes the table unreadable.
+    // An empty cell becomes "multi-line body" in reserved_add, which is the honest answer.
+    char tmp[512];
+    size_t o = 0;
+    for (const char *q = close + 1; *q && *q != '\n' && o + 1 < sizeof tmp; q++)
+      tmp[o++] = *q;
+    tmp[o] = 0;
+    reserved_add(shown, line, name, (size_t)(e - name), tmp);
+  }
+  free(text);
+}
+
+// Every walk sorts by name first (friction #26): the table is a function of the headers, not
+// of the filesystem, and `webc lint --reserved` is compared against a file in the repo.
+static void reserved_load(void) {
+  if (g_res_loaded) return;
+  g_res_loaded = true;
+  char dir[1024];
+  snprintf(dir, sizeof dir, "%s/include/webc", webc_prefix());
+  DIR *d = opendir(dir);
+  if (!d) return;
+  const char *names[256];
+  i32 nn = 0;
+  struct dirent *e;
+  while ((e = readdir(d)) && nn < (i32)WC_COUNTOF(names)) {
+    size_t len = strlen(e->d_name);
+    if (len < 3 || strcmp(e->d_name + len - 2, ".h") != 0) continue;
+    names[nn++] = strdup(e->d_name);
+  }
+  closedir(d);
+  qsort(names, (size_t)nn, sizeof names[0], reserved_header_cmp);
+  for (i32 i = 0; i < nn; i++) {
+    reserved_scan_header(dir, names[i]);
+    free((void *)names[i]);
+  }
+}
+
+static const ReservedName *reserved_find(const char *name, size_t n) {
+  reserved_load();
+  for (i32 i = 0; i < g_res_n; i++)
+    if (strlen(g_res[i].name) == n && !strncmp(g_res[i].name, name, n)) return &g_res[i];
+  return nullptr;
+}
+
+// Does this line *define* something called `name`? Only a definition is a bug: calling the
+// macro is what the macro is for, and a local named `bind` shadows nothing. The shapes:
+//
+//   void render(Response *r) { … }        a definition   → the name is taken
+//   void render(Response *r);             a prototype    → the name is taken
+//   el("div") { text("hi"); }             two calls      → not a definition
+//
+// A call is recognisable and a definition is not: the arguments of a definition are
+// declarations (no string literals), and a call is preceded by `(` `,` `=` `)` or sits inside
+// a body — so the prefix has to be a bare `<type…> ` and the argument list has to be free of
+// string literals.
+static bool reserved_defines(const char *line_start, const char *name_start, const char *name_end) {
+  for (const char *p = line_start; p < name_start; p++)
+    if (*p == '=' || *p == '#' || *p == '(' || *p == ')' || *p == ',' || *p == '.') return false;
+  // a type, and only a type: `static void `, `int `, `struct W *` — and the word in front of
+  // the name is not a keyword that starts a statement (`return page(…)` is a call).
+  bool type = false;
+  for (const char *p = line_start; p < name_start; p++)
+    if (isalnum((unsigned char)*p) || *p == '_' || *p == '*') type = true;
+  if (!type) return false;
+  {
+    const char *we = name_start;
+    while (we > line_start && (we[-1] == ' ' || we[-1] == '\t'))
+      we--;
+    const char *w = we;
+    while (w > line_start && (isalnum((unsigned char)w[-1]) || w[-1] == '_'))
+      w--;
+    static const char *const kw[] = {"return",   "if",   "else",   "for", "while",
+                                     "switch",   "case", "sizeof", "do",  "break",
+                                     "continue", "goto", "and",    "or",  "not"};
+    for (size_t k = 0; k < WC_COUNTOF(kw); k++)
+      if (strlen(kw[k]) == (size_t)(we - w) && !strncmp(w, kw[k], (size_t)(we - w))) return false;
+  }
+  const char *p = name_end;
+  while (*p == ' ')
+    p++;
+  if (*p != '(') return false;
+  i32 depth = 0;
+  for (; *p; p++) {
+    if (*p == '"') return false; // a string literal argument: this is a call
+    if (*p == '(')
+      depth++;
+    else if (*p == ')' && --depth == 0) {
+      p++;
+      break;
+    }
+  }
+  while (*p == ' ' || *p == '\t')
+    p++;
+  return *p == '{' || *p == ';';
+}
+
+static void lint_reserved(const char *path, const char *text) {
+  i32 line = 1;
+  const char *line_start = text;
+  const char *p = text;
+  while (*p) {
+    if (*p == '\n') {
+      line++;
+      line_start = p + 1;
+      p++;
+      continue;
+    }
+    if (!isalnum((unsigned char)*p) && *p != '_') {
+      p++;
+      continue;
+    }
+    const char *e = p;
+    while (*e && (isalnum((unsigned char)*e) || *e == '_'))
+      e++;
+    const ReservedName *r = reserved_find(p, (size_t)(e - p));
+    if (r && (p == line_start || !isalnum((unsigned char)p[-1])) &&
+        reserved_defines(line_start, p, e)) {
+      printf("  %s:%d: `%s` is a framework macro (include/%s:%d) — the compiler reads a "
+             "definition of it as a call to the macro\n"
+             "      rename it (draw, render_page, …), or #undef it first if the shadowing is "
+             "deliberate\n",
+             path, line, r->name, r->header, r->line);
+      g_lint_fail = 1;
+    }
+    p = e;
+  }
+}
 
 static bool lint_skip_path(const char *path) {
   return strstr(path, "/tests/") || strstr(path, "/.git/") || strstr(path, "/.webc/") ||
@@ -10697,24 +11854,23 @@ static void str_fields_build(void) {
 
 static bool str_fields_contains(const char *model, const char *field) {
   for (i32 i = 0; i < g_str_fields_n; i++)
-    if (!strcmp(g_str_fields[i].model, model) && !strcmp(g_str_fields[i].field, field))
-      return true;
+    if (!strcmp(g_str_fields[i].model, model) && !strcmp(g_str_fields[i].field, field)) return true;
   return false;
 }
 
 typedef struct StrInitAssign {
   char field[64];
-  u32 off;    // the value token's offset, for the line number
+  u32 off; // the value token's offset, for the line number
   i32 line;
-  int vkind;  // 1: a bare identifier (a macro), 2: a string literal
+  int vkind; // 1: a bare identifier (a macro), 2: a string literal
 } StrInitAssign;
 
 typedef struct StrInitFrame {
   StrInitAssign as[32];
   i32 n;
-  char model[64];  // the struct being initialised, when the token before `{` names one
-  bool has_n;      // a sibling `.n` in the same list: the pair is complete
-  bool statement;  // a top-level `;`: this brace is a body, not an initialiser list
+  char model[64]; // the struct being initialised, when the token before `{` names one
+  bool has_n;     // a sibling `.n` in the same list: the pair is complete
+  bool statement; // a top-level `;`: this brace is a body, not an initialiser list
 } StrInitFrame;
 
 static void lint_str_init_hit(const char *path, const StrInitAssign *as) {
@@ -10728,8 +11884,8 @@ static void lint_str_init_hit(const char *path, const StrInitAssign *as) {
     jputs(g_lint_hits_json, as->field);
     buf_puts(g_lint_hits_json, ",\"what\":");
     jputs(g_lint_hits_json,
-           "a str field assigned a bare identifier or string literal — .n is 0, and every "
-           "consumer of the field fails validation as if it were empty");
+          "a str field assigned a bare identifier or string literal — .n is 0, and every "
+          "consumer of the field fails validation as if it were empty");
     buf_puts(g_lint_hits_json, ",\"instead\":");
     jputs(g_lint_hits_json, "str_lit(\"...\"), or set both .p and .n in the same list");
     buf_puts(g_lint_hits_json, "}");
@@ -10744,7 +11900,7 @@ static void lint_str_init_hit(const char *path, const StrInitAssign *as) {
 
 static void lint_str_init_eval(StrInitFrame *f, const char *path) {
   if (f->statement || f->has_n) return; // a body, or the pair is complete
-  if (!f->model[0]) return; // not a model initialiser: the field types are unknown here
+  if (!f->model[0]) return;             // not a model initialiser: the field types are unknown here
   str_fields_build();
   i32 shown = 0;
   for (i32 i = 0; i < f->n && shown < 5; i++) {
@@ -10784,9 +11940,8 @@ static void lint_str_init(const char *path, const char *text) {
                    s->tok[i - 2].kind == WT_IDENT && s->tok[i - 3].kind == WT_IDENT)
             ty = &s->tok[i - 3];
           if (ty) {
-            size_t tn = ty->len < sizeof stack[depth].model - 1
-                           ? ty->len
-                           : sizeof stack[depth].model - 1;
+            size_t tn =
+                ty->len < sizeof stack[depth].model - 1 ? ty->len : sizeof stack[depth].model - 1;
             memcpy(stack[depth].model, s->text + ty->off, tn);
             stack[depth].model[tn] = 0;
           }
@@ -10918,11 +12073,14 @@ static void lint_file(const char *path, u32 scope) {
         printf("  %s:%d: %s — %s\n      write instead: %s\n", path, line, rule->token, rule->what,
                rule->instead);
       g_lint_fail = 1;
-      if (hits_per_rule[r] == 3) printf("  %s:%d: (further hits of %s not shown)\n", path, line,
-                                        rule->token);
+      if (hits_per_rule[r] == 3)
+        printf("  %s:%d: (further hits of %s not shown)\n", path, line, rule->token);
     }
   }
-  if (scope & (LINT_CODE | LINT_TEST)) lint_str_init(path, text);
+  if (scope & (LINT_CODE | LINT_TEST)) {
+    lint_reserved(path, text);
+    lint_str_init(path, text);
+  }
   free(text);
 }
 
@@ -10974,6 +12132,41 @@ static int cmd_lint_rules(bool json) {
   return 0;
 }
 
+// `webc lint --reserved` — the names the framework's own macros own, from the headers, with
+// the expansion a reader needs to see why the name is not theirs (dx spec 4.4).
+static int cmd_lint_reserved(bool json) {
+  reserved_load();
+  if (json) {
+    Buf j;
+    buf_init(&j, nullptr, 1 << 15);
+    buf_puts(&j, "{\"names\":[");
+    for (i32 i = 0; i < g_res_n; i++) {
+      if (i) buf_puts(&j, ",");
+      buf_puts(&j, "{\"name\":");
+      jputs(&j, g_res[i].name);
+      buf_printf(&j, ",\"header\":\"include/%s\",\"line\":%d,\"expands_to\":", g_res[i].header,
+                 g_res[i].line);
+      jputs(&j, g_res[i].exp);
+      buf_puts(&j, "}");
+    }
+    buf_printf(&j, "],\"count\":%d}\n", g_res_n);
+    printf("%s", buf_cstr(&j));
+    buf_free(&j);
+    return 0;
+  }
+  printf("# The names the framework owns\n\n");
+  printf("Generated by `webc lint --reserved` from the function-like macros in\n"
+         "`include/webc/*.h`. A name in the left column is one the framework already spells\n"
+         "as a macro: an app may *call* it, but may not *define* it — the compiler reads the\n"
+         "definition as a call and complains about the header, not about the line.\n\n");
+  printf("| never define | header | expands to |\n|---|---|---|\n");
+  for (i32 i = 0; i < g_res_n; i++)
+    printf("| `%s` | `include/%s:%d` | `%s` |\n", g_res[i].name, g_res[i].header, g_res[i].line,
+           g_res[i].exp);
+  printf("\n%d names.\n", g_res_n);
+  return 0;
+}
+
 // Paths (relative to the project root, or absolute) that may name a retired spelling on
 // purpose. Set from `lint.exempt` in webc.json before any walk starts.
 static const char *g_lint_exempt[16];
@@ -11011,8 +12204,10 @@ static void lint_walk(const char *dir, u32 scope, int depth) {
     // learning the surface as it is.
     bool is_md = len > 3 && !strcmp(e->d_name + len - 3, ".md") && strcmp(e->d_name, "traps.md");
     if (is_md && lint_exempted(p)) is_md = false; // a page that quotes a spelling to forbid it
-    if (is_c && (scope & LINT_CODE)) lint_file(p, strstr(p, "/tests/") ? LINT_TEST : LINT_CODE);
-    else if (is_md && (scope & LINT_DOC)) lint_file(p, LINT_DOC);
+    if (is_c && (scope & LINT_CODE))
+      lint_file(p, strstr(p, "/tests/") ? LINT_TEST : LINT_CODE);
+    else if (is_md && (scope & LINT_DOC))
+      lint_file(p, LINT_DOC);
   }
   closedir(d);
 }
@@ -11060,7 +12255,8 @@ static void lint_wrong_half(const char *path, bool in_client_set) {
     if (!at) continue;
     // the line number, because "somewhere in this file" is not a finding
     i32 line = 1;
-    for (const char *q = text; q < at; q++) line += *q == '\n';
+    for (const char *q = text; q < at; q++)
+      line += *q == '\n';
     printf("  \033[31m%s:%d\033[0m includes <webc/%s.h>, which has no browser half\n"
            "      %s\n",
            path, line, STDLIB_SERVER_ONLY[i],
@@ -11141,7 +12337,8 @@ static int cmd_lint(bool all, bool verbose, bool json) {
   g_lint_hits_json = json ? &hits : nullptr;
   Config c;
   config_load(&c, ".");
-  for (i32 i = 0; i < c.lint_exempt_n && i < 16; i++) g_lint_exempt[g_lint_exempt_n++] = c.lint_exempt[i];
+  for (i32 i = 0; i < c.lint_exempt_n && i < 16; i++)
+    g_lint_exempt[g_lint_exempt_n++] = c.lint_exempt[i];
   // In the framework's own repository, src/ and include/ are exactly where these names
   // belong: the gate is about what an *app author* reads. There is no webc.json at
   // the root of the framework, and there is one at the root of every app.
@@ -11153,9 +12350,12 @@ static int cmd_lint(bool all, bool verbose, bool json) {
   } else {
     // the app's own sources, wherever webc.json says they are
     if (c.has_sets) {
-      for (i32 i = 0; i < c.shared.n; i++) lint_file(c.shared.paths[i], LINT_CODE);
-      for (i32 i = 0; i < c.server.n; i++) lint_file(c.server.paths[i], LINT_CODE);
-      for (i32 i = 0; i < c.client.n; i++) lint_file(c.client.paths[i], LINT_CODE);
+      for (i32 i = 0; i < c.shared.n; i++)
+        lint_file(c.shared.paths[i], LINT_CODE);
+      for (i32 i = 0; i < c.server.n; i++)
+        lint_file(c.server.paths[i], LINT_CODE);
+      for (i32 i = 0; i < c.client.n; i++)
+        lint_file(c.client.paths[i], LINT_CODE);
     }
     if (path_exists("src")) lint_walk("src", LINT_CODE, 0);
     if (path_exists("tests")) lint_walk("tests", LINT_TEST, 0);
@@ -11182,16 +12382,16 @@ static int cmd_lint(bool all, bool verbose, bool json) {
   }
   if (g_stdlib_hits) {
     if (!json)
-      printf("\n  \033[31ma standard-library module is in the wrong half\033[0m (%d)\n"
-             "  the browser half links `webc/upload`, `mail`, `jobs`, `limits` and `pwa` as nothing:\n"
-             "  they are server modules, whatever the include line hopes\n\n",
-             g_stdlib_hits);
+      printf(
+          "\n  \033[31ma standard-library module is in the wrong half\033[0m (%d)\n"
+          "  the browser half links `webc/upload`, `mail`, `jobs`, `limits` and `pwa` as nothing:\n"
+          "  they are server modules, whatever the include line hopes\n\n",
+          g_stdlib_hits);
     g_lint_fail++;
   }
   if (json) {
-    buf_printf(&hits, "],\"total\":%d,\"wrong_half\":%d,\"fail\":%s,\"all\":%s}\n",
-               g_lint_hits, g_stdlib_hits, g_lint_fail ? "true" : "false",
-               all ? "true" : "false");
+    buf_printf(&hits, "],\"total\":%d,\"wrong_half\":%d,\"fail\":%s,\"all\":%s}\n", g_lint_hits,
+               g_stdlib_hits, g_lint_fail ? "true" : "false", all ? "true" : "false");
     g_lint_hits_json = nullptr;
     printf("%s", buf_cstr(&hits));
     buf_free(&hits);
@@ -11224,14 +12424,13 @@ static int cmd_lint_skill(const char *dir, bool json) {
   g_lint_hits_json = json ? &hits : nullptr;
   lint_walk(dir, LINT_DOC, 0);
   if (json) {
-    buf_printf(&hits, "],\"total\":%d,\"fail\":%s}\n", g_lint_hits,
-               g_lint_fail ? "true" : "false");
+    buf_printf(&hits, "],\"total\":%d,\"fail\":%s}\n", g_lint_hits, g_lint_fail ? "true" : "false");
     g_lint_hits_json = nullptr;
     printf("%s", buf_cstr(&hits));
     buf_free(&hits);
   } else if (g_lint_fail) {
-    printf("\n  %s%d retired spelling%s in %s%s\n\n", g_r, g_lint_hits,
-           g_lint_hits == 1 ? "" : "s", dir, g_x);
+    printf("\n  %s%d retired spelling%s in %s%s\n\n", g_r, g_lint_hits, g_lint_hits == 1 ? "" : "s",
+           dir, g_x);
   } else {
     printf("  clean — %s teaches nothing the framework retired\n\n", dir);
   }
@@ -11248,9 +12447,10 @@ static void usage(void) {
   printf("  webc dev                  build, run, reload on save\n");
   printf("  webc serve [--port N] [--host H] [--no-build] [--quiet]\n"
          "                            a release build, served with gzip, no reload\n");
-  printf("  webc test [suite] [--filter=suite] [--test=name] [--list] [--macros] [--json] [--watch]\n"
-         "                            run the suites; a positional name is --filter=\n"
-         "                            --watch reruns on change\n");
+  printf(
+      "  webc test [suite] [--filter=suite] [--test=name] [--list] [--macros] [--json] [--watch]\n"
+      "                            run the suites; a positional name is --filter=\n"
+      "                            --watch reruns on change\n");
   printf("  webc check [--json]         build, test, doctor, boot, schema, routes, lint\n"
          "  webc explain [--project]     what each build error means in WebC\n");
   printf("  webc seed [--reset]         load content/<table>.json through the app's boot\n");
@@ -11259,10 +12459,13 @@ static void usage(void) {
          "  webc scaffold live <Model>  + the SSE room, the broadcasting mutations\n"
          "                              and the test that proves the room holds it\n");
   printf("  webc routes [--json]      list the declared routes\n");
+  printf("  webc proto --in <f.proto> [--out <f.c>] [--check]\n"
+         "                            field tables from a .proto, instead of copied numbers\n");
   printf("  webc api [--write]          the public surface, counted\n"
          "  webc api <query>            where a name is declared, and the line above it\n");
   printf("  webc lint [--all] [-v]      the no-leak gate over the app, examples and docs\n"
-         "  webc lint --rules           the retired spellings, and what to write instead\n");
+         "  webc lint --rules           the retired spellings, and what to write instead\n"
+         "  webc lint --reserved        the names the framework's own macros own\n");
   printf("  webc docs [--emit DIR] [--list] [topic]\n"
          "                            the framework documentation, as files an agent reads\n");
   printf("  webc stdlib [module] [--css] [--used]\n"
@@ -11413,7 +12616,8 @@ int main(int argc, char **argv) {
                "ctrl-c to stop\033[0m\n");
         fflush(stdout);
         u64 stamp = watch_stamp();
-        while (watch_stamp() == stamp) usleep(200000);
+        while (watch_stamp() == stamp)
+          usleep(200000);
       }
     }
     return cmd_test(ta);
@@ -11423,8 +12627,10 @@ int main(int argc, char **argv) {
   if (strcmp(cmd, "doctor") == 0) {
     bool schema = false, json = false;
     for (i32 i = 2; i < argc; i++) {
-      if (strcmp(argv[i], "--schema") == 0) schema = true;
-      else if (strcmp(argv[i], "--json") == 0) json = true;
+      if (strcmp(argv[i], "--schema") == 0)
+        schema = true;
+      else if (strcmp(argv[i], "--json") == 0)
+        json = true;
     }
     return cmd_doctor(schema, json);
   }
@@ -11440,23 +12646,32 @@ int main(int argc, char **argv) {
     config_load(&c, ".");
     return cmd_explain(c.root, g_self, argc - 2, argv + 2);
   }
-  if (strcmp(cmd, "routes") == 0)
-    return cmd_routes(argc > 2 && strcmp(argv[2], "--json") == 0);
+  if (strcmp(cmd, "routes") == 0) return cmd_routes(argc > 2 && strcmp(argv[2], "--json") == 0);
   if (strcmp(cmd, "lsp") == 0) return cmd_lsp(argc - 2, argv + 2);
   if (strcmp(cmd, "mcp") == 0) return cmd_mcp(argc - 2, argv + 2);
   if (strcmp(cmd, "lint") == 0) {
-    bool all = false, verbose = false, json = false, rules = false;
+    bool all = false, verbose = false, json = false, rules = false, reserved = false;
     const char *skill = nullptr;
     for (i32 i = 2; i < argc; i++) {
-      if (strcmp(argv[i], "--all") == 0) all = true;
-      else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) verbose = true;
-      else if (strcmp(argv[i], "--json") == 0) json = true;
-      else if (strcmp(argv[i], "--rules") == 0) rules = true;
-      else if (strcmp(argv[i], "--skill") == 0 && i + 1 < argc) skill = argv[++i];
-      else if (strncmp(argv[i], "--skill=", 8) == 0) skill = argv[i] + 8;
-      else if (strcmp(argv[i], "--stdlib") == 0) { /* always on for an app */ }
+      if (strcmp(argv[i], "--all") == 0)
+        all = true;
+      else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0)
+        verbose = true;
+      else if (strcmp(argv[i], "--json") == 0)
+        json = true;
+      else if (strcmp(argv[i], "--rules") == 0)
+        rules = true;
+      else if (strcmp(argv[i], "--reserved") == 0)
+        reserved = true;
+      else if (strcmp(argv[i], "--skill") == 0 && i + 1 < argc)
+        skill = argv[++i];
+      else if (strncmp(argv[i], "--skill=", 8) == 0)
+        skill = argv[i] + 8;
+      else if (strcmp(argv[i], "--stdlib") == 0) { /* always on for an app */
+      }
     }
     if (rules) return cmd_lint_rules(json);
+    if (reserved) return cmd_lint_reserved(json);
     if (skill) return cmd_lint_skill(skill, json);
     return cmd_lint(all, verbose, json);
   }
@@ -11473,16 +12688,22 @@ int main(int argc, char **argv) {
            framework_origin());
     return cmd_api(false, false, false, argv[2], 6);
   }
+  if (strcmp(cmd, "proto") == 0) return cmd_proto(argc - 2, argv + 2);
   if (strcmp(cmd, "api") == 0) {
     bool write = false, verbose = false, json = false;
     const char *query = nullptr;
     i32 limit = 12;
     for (i32 i = 2; i < argc; i++) {
-      if (strcmp(argv[i], "--write") == 0) write = true;
-      else if (strcmp(argv[i], "--json") == 0) json = true;
-      else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) verbose = true;
-      else if (strcmp(argv[i], "--limit") == 0 && i + 1 < argc) limit = atoi(argv[++i]);
-      else if (argv[i][0] != '-') query = argv[i];
+      if (strcmp(argv[i], "--write") == 0)
+        write = true;
+      else if (strcmp(argv[i], "--json") == 0)
+        json = true;
+      else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0)
+        verbose = true;
+      else if (strcmp(argv[i], "--limit") == 0 && i + 1 < argc)
+        limit = atoi(argv[++i]);
+      else if (argv[i][0] != '-')
+        query = argv[i];
     }
     return cmd_api(write, verbose, json, query, limit);
   }
@@ -11493,9 +12714,12 @@ int main(int argc, char **argv) {
   if (strcmp(cmd, "check") == 0) {
     bool verbose = false, wiring = false, json = false;
     for (int i = 2; i < argc; i++) {
-      if (strcmp(argv[i], "--verbose") == 0) verbose = true;
-      else if (strcmp(argv[i], "--wiring") == 0) wiring = true;
-      else if (strcmp(argv[i], "--json") == 0) json = true;
+      if (strcmp(argv[i], "--verbose") == 0)
+        verbose = true;
+      else if (strcmp(argv[i], "--wiring") == 0)
+        wiring = true;
+      else if (strcmp(argv[i], "--json") == 0)
+        json = true;
       else {
         fprintf(stderr, "webc check: unknown flag '%s'\n", argv[i]);
         return 1;

@@ -288,6 +288,23 @@ const WEBC = (() => {
         src.es = es;
         es.addEventListener('open', () => {
           for (const lid of (linkSlots.get(url) || [])) settle(lid, '{"state":"open"}');
+          // A named event the server never sends is invisible: EventSource dispatches only
+          // the names something listens for, so a mismatch is a stream that stays open and a
+          // page that never draws. `live_join` always sends its seed immediately, so a link
+          // that is open and quiet three seconds later is the symptom — once per name, and
+          // only as a console line (a room can legitimately be still).
+          setTimeout(() => {
+            for (const frame of src.frames.values()) {
+              if (frame.name === 'message' || frame.seen) continue;
+              src.warned = src.warned || new Set();
+              if (src.warned.has(frame.name)) continue;
+              src.warned.add(frame.name);
+              if (typeof console !== 'undefined' && console.warn)
+                console.warn('[webc] the stream is open and no frame arrived for event "' +
+                             frame.name + '" — the server may publish a different name ' +
+                             '(live_join publishes "doc"; live_join_as sets its own)');
+            }
+          }, 3000);
         });
         es.addEventListener('error', () => {
           for (const lid of (linkSlots.get(url) || [])) settle(lid, '{"state":"lost"}');
@@ -296,7 +313,7 @@ const WEBC = (() => {
     }
     const deliver = (e) => {
       for (const frame of src.frames.values())
-        if (frame.name === e.type) frame.fn(e.data);
+        if (frame.name === e.type) { frame.seen = true; frame.fn(e.data); }
     };
     src.frames.set(id, { name, fn: (text) => settle(id, text) });
     if (src.es && !src.names.has(name)) {

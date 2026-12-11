@@ -373,7 +373,8 @@ static inline Response wc_tc_post_model(TestClient *c, const char *path, const W
 //   ASSERT_HTML(res, "article.lead > h2 a");
 //   ASSERT_HTML_COUNT(res, "article.card", 6);
 //   ASSERT_HTML_TEXT(res, "article.lead > h2 a", "The chair nobody notices");
-bool wc_json_path(JVal *v, const char *path, JVal *out);
+// a null `out` asks only "is it there?" — the same call, one fewer thing to name
+bool wc_json_path(JVal *v, const char *path, JVal *out) wc_opt_out(3);
 str wc_json_at_str(str body, const char *path);   // null str when the path is absent
 i32 wc_html_count(str html, const char *selector); // -1: the selector did not parse
 bool wc_html_has(str html, const char *selector);

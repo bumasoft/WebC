@@ -108,7 +108,9 @@ static str wfield_str_view(const WField *f, const void *obj) {
 
 // A Text field owns its bytes for as long as the scope does, which is why the
 // framework installs the scope arena rather than asking the developer for one.
-static char *dup_text(Arena *a, str v) { return str_cdup(a, v); }
+static char *dup_text(Arena *a, str v) {
+  return str_cdup(a, v);
+}
 
 // ---------------------------------------------------------------- field access
 
@@ -298,24 +300,42 @@ void wvec_push_raw(Arena *a, const WVecDesc *d, void *obj, const void *elem) {
 
 const char *wc_kind_name(WKind k) {
   switch (k) {
-  case WK_I8: return "i8";
-  case WK_I16: return "i16";
-  case WK_I32: return "i32";
-  case WK_I64: return "i64";
-  case WK_U8: return "u8";
-  case WK_U16: return "u16";
-  case WK_U32: return "u32";
-  case WK_U64: return "u64";
-  case WK_F32: return "f32";
-  case WK_F64: return "f64";
-  case WK_BOOL: return "bool";
-  case WK_ENUM: return "enum";
-  case WK_STR: return "str";
-  case WK_TEXT: return "text";
-  case WK_BYTES: return "bytes";
-  case WK_VEC: return "vec";
-  case WK_MODEL: return "model";
-  case WK_TIME: return "time";
+  case WK_I8:
+    return "i8";
+  case WK_I16:
+    return "i16";
+  case WK_I32:
+    return "i32";
+  case WK_I64:
+    return "i64";
+  case WK_U8:
+    return "u8";
+  case WK_U16:
+    return "u16";
+  case WK_U32:
+    return "u32";
+  case WK_U64:
+    return "u64";
+  case WK_F32:
+    return "f32";
+  case WK_F64:
+    return "f64";
+  case WK_BOOL:
+    return "bool";
+  case WK_ENUM:
+    return "enum";
+  case WK_STR:
+    return "str";
+  case WK_TEXT:
+    return "text";
+  case WK_BYTES:
+    return "bytes";
+  case WK_VEC:
+    return "vec";
+  case WK_MODEL:
+    return "model";
+  case WK_TIME:
+    return "time";
   }
   return "?";
 }
@@ -427,36 +447,47 @@ str model_to_json(Arena *a, const WModel *m, const void *obj) {
 
 static bool read_field_value(Arena *a, const WField *f, JVal *v, void *obj, WErrs *errs);
 
-str doc_write(Arena *a, const WDoc *d, const void *obj) {
-  JsonWriter w;
-  jw_init(&w, a, 256);
-  jw_obj_begin(&w);
+// The same write, into a writer the caller owns: a reply is one object in a body that has
+// more to say around it, and building a `str` to paste into `jw_raw` is a copy and an
+// escape-all-over-again. `doc_write` is this plus an arena and a `str` (dx spec 4.12).
+void doc_json_write(JsonWriter *jw, const WDoc *d, const void *obj) {
+  JsonWriter w_local;
+  JsonWriter *w = jw ? jw : &w_local;
+  if (!jw) jw_init(&w_local, wc_arena_get(), 256);
+  jw_obj_begin(w);
   for (i32 i = 0; i < d->n; i++) {
     const WField *f = &d->fields[i];
     const void *p = (const char *)obj + f->off;
-    jw_key(&w, f->name);
+    jw_key(w, f->name);
     if (f->kind == WK_VEC && f->vec) {
-      jw_arr_begin(&w);
+      jw_arr_begin(w);
       i32 n = wvec_len(f->vec, p);
       for (i32 k = 0; k < n; k++) {
         void *e = wvec_at(f->vec, p, k);
         if (f->vec->elem_kind == WK_MODEL && f->vec->sub)
-          model_json_write(&w, f->vec->sub, e);
+          model_json_write(w, f->vec->sub, e);
         else
-          jw_scalar(&w, f->vec->elem_kind, e);
+          jw_scalar(w, f->vec->elem_kind, e);
       }
-      jw_arr_end(&w);
+      jw_arr_end(w);
     } else if (f->kind == WK_MODEL && f->sub) {
-      model_json_write(&w, f->sub, p);
+      model_json_write(w, f->sub, p);
     } else if (f->kind == WK_ENUM && f->en) {
-      jw_str(&w, str_lit(wc_enum_name(f->en, *(const int *)p)));
+      jw_str(w, str_lit(wc_enum_name(f->en, *(const int *)p)));
     } else if (f->q.null && wfield_get_i64(f, obj) == 0) {
-      jw_null(&w);
+      jw_null(w);
     } else {
-      jw_scalar(&w, f->kind, p);
+      jw_scalar(w, f->kind, p);
     }
   }
-  jw_obj_end(&w);
+  jw_obj_end(w);
+  if (!jw) jw_finish(&w_local);
+}
+
+str doc_write(Arena *a, const WDoc *d, const void *obj) {
+  JsonWriter w;
+  jw_init(&w, a, 256);
+  doc_json_write(&w, d, obj);
   return jw_finish(&w);
 }
 
@@ -467,25 +498,37 @@ str doc_read_failed_field(void);
 
 static str g_doc_err_field;
 
-bool doc_read(Arena *a, const WDoc *d, str json, void *out) {
+// A tree the caller already has: a frame arrived as one object inside a bigger document, or
+// the caller is a test that wants to read the same tree twice.
+bool doc_read_val(Arena *a, const WDoc *d, JVal *v, void *out) {
   memset(out, 0, d->size);
-  JParse p = json_parse(a, json);
-  if (!p.ok || !p.v || p.v->kind != J_OBJ) {
+  if (!v || v->kind != J_OBJ) {
     g_doc_err_field = str_lit("(not a JSON object)");
     return false;
   }
   WErrs errs = {0};
   for (i32 i = 0; i < d->n; i++) {
     const WField *f = &d->fields[i];
-    JVal *v = json_get(p.v, f->name);
-    if (!v || v->kind == J_NULL) continue; // absent leaves the zero the app chose
-    if (!read_field_value(a, f, v, out, &errs))
-      g_doc_err_field = str_lit(f->name);
+    JVal *fv = json_get(v, f->name);
+    if (!fv || fv->kind == J_NULL) continue; // absent leaves the zero the app chose
+    if (!read_field_value(a, f, fv, out, &errs)) g_doc_err_field = str_lit(f->name);
   }
   return errs.n == 0;
 }
 
-str doc_read_failed_field(void) { return g_doc_err_field; }
+bool doc_read(Arena *a, const WDoc *d, str json, void *out) {
+  JParse p = json_parse(a, json);
+  if (!p.ok) {
+    memset(out, 0, d->size);
+    g_doc_err_field = str_lit("(not a JSON object)");
+    return false;
+  }
+  return doc_read_val(a, d, p.v, out);
+}
+
+str doc_read_failed_field(void) {
+  return g_doc_err_field;
+}
 
 // ---------------------------------------------------------------- JSON reader
 
@@ -578,7 +621,8 @@ static bool coerce_scalar(u8 kind, JVal *v, void *out, str *errmsg) {
 static str enum_values_msg(Arena *a, const WEnumDesc *e) {
   Buf b;
   buf_init(&b, a, 96);
-  for (i32 i = 0; i < e->n; i++) buf_printf(&b, "%s%s", i ? ", " : "", e->names[i]);
+  for (i32 i = 0; i < e->n; i++)
+    buf_printf(&b, "%s%s", i ? ", " : "", e->names[i]);
   return buf_str(&b);
 }
 
@@ -593,12 +637,14 @@ static bool read_field_value(Arena *a, const WField *f, JVal *v, void *obj, WErr
   }
   if (f->kind == WK_ENUM && f->en) {
     i32 idx = -1;
-    if (v->kind == J_STR) idx = wc_enum_index(f->en, v->s);
-    else if (v->kind == J_NUM && v->is_int) idx = (i32)v->inum; // an integer column
+    if (v->kind == J_STR)
+      idx = wc_enum_index(f->en, v->s);
+    else if (v->kind == J_NUM && v->is_int)
+      idx = (i32)v->inum; // an integer column
     if (idx < 0 || idx >= f->en->n) {
       werrs_add(errs, str_lit(f->name),
-                str_fmt(a, "must be one of: %.*s",
-                        (int)enum_values_msg(a, f->en).n, enum_values_msg(a, f->en).p));
+                str_fmt(a, "must be one of: %.*s", (int)enum_values_msg(a, f->en).n,
+                        enum_values_msg(a, f->en).p));
       return false;
     }
     *(int *)fmp(f, obj) = idx;
@@ -698,9 +744,9 @@ WModelParse model_from_json_val(Arena *a, const WModel *m, JVal *v, void *out) {
     // *validation* failure and names its field — flattening it into "invalid
     // body" is how a closed-set 422 lost the one fact it existed to carry.
     r.ok = false;
-    r.e = werr(WEBC_EVALIDATION, str_fmt(a, "%.*s: %.*s",
-                                        (int)r.errs.items[0].field.n, r.errs.items[0].field.p,
-                                        (int)r.errs.items[0].msg.n, r.errs.items[0].msg.p));
+    r.e = werr(WEBC_EVALIDATION,
+               str_fmt(a, "%.*s: %.*s", (int)r.errs.items[0].field.n, r.errs.items[0].field.p,
+                       (int)r.errs.items[0].msg.n, r.errs.items[0].msg.p));
   }
   return r;
 }
@@ -746,8 +792,9 @@ static void model_form_field(Arena *a, const WModel *m, str key, str val, void *
   if (f->kind == WK_ENUM && f->en) {
     i32 idx = wc_enum_index(f->en, str_trim(val));
     if (idx < 0) {
-      werrs_add(errs, key, str_fmt(a, "must be one of: %.*s", (int)enum_values_msg(a, f->en).n,
-                                   enum_values_msg(a, f->en).p));
+      werrs_add(errs, key,
+                str_fmt(a, "must be one of: %.*s", (int)enum_values_msg(a, f->en).n,
+                        enum_values_msg(a, f->en).p));
       *ok = false;
     } else {
       *(int *)fmp(f, out) = idx;
@@ -769,7 +816,8 @@ static void model_form_field(Arena *a, const WModel *m, str key, str val, void *
     size_t k = 0;
     while (k <= val.n) {
       size_t e = k;
-      while (e < val.n && val.p[e] != ',') e++;
+      while (e < val.n && val.p[e] != ',')
+        e++;
       str item = str_trim(str_sub(val, k, e));
       if (item.n) wvec_push_raw(a, f->vec, fmp(f, out), &item);
       if (e >= val.n) break;
@@ -815,7 +863,8 @@ static void model_form_field(Arena *a, const WModel *m, str key, str val, void *
 // multipart/form-data: the same fields, from parts instead of pairs. A part with a
 // filename is a file and is not a form field, so it is ignored here — the handler
 // reads it with multipart_file() (SPEC §11).
-WModelParse model_from_multipart(Arena *a, const WModel *m, const struct WMultipart *mp, void *out) {
+WModelParse model_from_multipart(Arena *a, const WModel *m, const struct WMultipart *mp,
+                                 void *out) {
   WModelParse r = {.ok = true, .e = {.kind = WEBC_OK}};
   for (i32 i = 0; i < mp->n; i++) {
     if (mp->parts[i].is_file) continue;
@@ -835,8 +884,8 @@ WModelParse model_from_form(Arena *a, const WModel *m, str body, void *out) {
     // One field, applied the one way: the same function the multipart parser uses, so
     // an enum written as a string, a `.null` field left empty and a boolean spelled
     // "on" mean one thing however the browser sent them.
-    model_form_field(a, m, url_decode(a, raw_k, true), url_decode(a, raw_v, true), out,
-                     &r.errs, &r.ok);
+    model_form_field(a, m, url_decode(a, raw_k, true), url_decode(a, raw_v, true), out, &r.errs,
+                     &r.ok);
   }
   if (r.errs.n) {
     r.ok = false;
@@ -1066,9 +1115,9 @@ static const WModel *g_models[WC_MODELS_MAX];
 static i32 g_nmodels;
 
 bool wc_vec_elem_is_scalar(u8 k) {
-  return k == WK_I8 || k == WK_I16 || k == WK_I32 || k == WK_I64 || k == WK_U8 ||
-         k == WK_U16 || k == WK_U32 || k == WK_U64 || k == WK_F32 || k == WK_F64 ||
-         k == WK_BOOL || k == WK_STR || k == WK_TEXT;
+  return k == WK_I8 || k == WK_I16 || k == WK_I32 || k == WK_I64 || k == WK_U8 || k == WK_U16 ||
+         k == WK_U32 || k == WK_U64 || k == WK_F32 || k == WK_F64 || k == WK_BOOL || k == WK_STR ||
+         k == WK_TEXT;
 }
 
 // A Vec field is a JSON array on the wire and *nothing* in a table unless it says
@@ -1083,8 +1132,7 @@ static void model_warn_vec_columns(const WModel *m) {
     if (!f->q.json_array) {
       log_warn("a Vec field has no column: add .json_array = true to store it",
                {"model", str_lit(m->name ? m->name : "?")},
-               {"field", str_lit(f->name ? f->name : "?")},
-               {"fix", str_lit(".json_array = true")});
+               {"field", str_lit(f->name ? f->name : "?")}, {"fix", str_lit(".json_array = true")});
     } else if (!wc_vec_elem_is_scalar(f->vec->elem_kind)) {
       log_warn("a Vec column can only hold scalars: this one's elements have no column spelling",
                {"model", str_lit(m->name ? m->name : "?")},
@@ -1103,6 +1151,10 @@ void model_register(const WModel *m) {
   model_warn_vec_columns(m);
 }
 
-i32 model_registry_count(void) { return g_nmodels; }
+i32 model_registry_count(void) {
+  return g_nmodels;
+}
 
-const WModel *model_registry_at(i32 i) { return i >= 0 && i < g_nmodels ? g_models[i] : nullptr; }
+const WModel *model_registry_at(i32 i) {
+  return i >= 0 && i < g_nmodels ? g_models[i] : nullptr;
+}

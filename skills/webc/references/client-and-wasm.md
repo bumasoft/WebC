@@ -879,6 +879,7 @@ is relative to the file that writes it.
 | `boot` | object | the page shell: `title`, `lang`, `icon`, `css`, `el`, `portal`, `data`, `wasm`, `hydrate`, `inline`, `html` |
 | `csp` | object | the Content-Security-Policy: `img_src` (a list, default `'self' data:`), `script_src` (a list, default `'self'` + the page's nonce), `no_default` (the app writes the header itself) |
 | `not_found` | string | an HTML file a browser gets for a URL nobody routed, e.g. `public/404.html` |
+| `tls` | string | `"openssl"` builds and links a TLS half (`make WEBC_TLS=openssl install`); absent or `"off"` is the default, and §8h is the whole story |
 | `allow_schema_drift` | bool | let `webc check`'s schema stage pass when the database is deliberately ahead of the models (§9b) |
 | `lint` | object | `exempt`: up to 16 path suffixes `webc lint --all` leaves alone (§13g) |
 

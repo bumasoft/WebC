@@ -568,9 +568,9 @@ i64 db_count_by_(WDB *db, const WModel *m, const char *field, WValue v);
   db_increment_((db_), T_##_modelof(), (const void *)(obj_), #f_)
 
 // Read a model back out of a row (columns matched by field sql name).
-bool model_from_row(const WModel *m, WRow *r, void *out);
+bool model_from_row(const WModel *m, WRow *r, void *out) wc_nonnull(3);
 // The same, but string fields are copied into `a`, so the row can go away.
-bool model_from_row_dup(const WModel *m, WRow *r, void *out, Arena *a);
+bool model_from_row_dup(const WModel *m, WRow *r, void *out, Arena *a) wc_nonnull(3);
 
 // ---------------------------------------------------------------- writing a parent and
 //                                                               its children together

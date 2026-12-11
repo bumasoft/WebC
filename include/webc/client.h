@@ -34,11 +34,11 @@ typedef struct WRespC {
   str headers_raw; // the block as received, for a client that needs something odd
 } WRespC;
 
-WErrRes http_do(Arena *a, WClient c, WRespC *out);
-WErrRes http_get(Arena *a, const char *url, WRespC *out);
-WErrRes http_post(Arena *a, const char *url, const char *ctype, str body, WRespC *out);
+WErrRes http_do(Arena *a, WClient c, WRespC *out) wc_nonnull(3);
+WErrRes http_get(Arena *a, const char *url, WRespC *out) wc_nonnull(3);
+WErrRes http_post(Arena *a, const char *url, const char *ctype, str body, WRespC *out) wc_nonnull(5);
 
 // Follow up to `max_hops` 3xx redirects, re-sending the same method and body.
-WErrRes http_do_follow(Arena *a, WClient c, i32 max_hops, WRespC *out);
+WErrRes http_do_follow(Arena *a, WClient c, i32 max_hops, WRespC *out) wc_nonnull(4);
 
 #endif // WEBC_CLIENT_H

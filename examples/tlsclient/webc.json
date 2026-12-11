@@ -1,0 +1,7 @@
+{
+  "name": "tlsclient",
+  "version": "0.1.0",
+  "server": ["src/main.c"],
+  "port": 8093,
+  "tls": "openssl"
+}

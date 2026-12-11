@@ -375,6 +375,28 @@ webc lsp --bench                          what one request costs</code></pre></d
 <p><code>webc mcp --selftest</code> is the gate: it runs a scripted session against <code>examples/todo</code> and asserts what the tools answer — the same shape as <code>webc lsp --selftest</code>, for the same reason (a protocol change should be a failing test, not a bug report). <code>make mcp</code> runs it.</p>
 <p><code>--root</code> defaults to the working directory, which is what a client passes as <code>cwd</code>; if that directory has no <code>webc.json</code> but one of its ancestors does, the nearest project wins, so a session started in <code>src/</code> still answers about the app. With no project anywhere above, the directory given is used and the tools report a project with nothing in it.</p>
 <p>Two knobs worth knowing: the dev server's own output goes to <code>.webc/mcp-dev.log</code> (stdout is the protocol channel and a stray banner corrupts every message after it), and <code>webc_dev</code> refuses to start over a build that does not compile — a serve that quietly serves the last good binary is the most confusing way to learn your change is broken.</p>
+<h2 id="proto">14g2. <code>webc proto</code>: field numbers that are generated, not copied<a class="h-anchor" href="#proto" aria-label="Link to this section">#</a></h2>
+<p>A vendor <code>.proto</code> is a thousand lines of message and enum, and the numbers in it are what a hand-written decoder gets wrong. A wrong number is not a crash — it is an empty struct that round-trips and a strategy that trades nothing.</p>
+<div class="code" data-lang="bash"><div class="code__bar"><span class="code__lang">bash</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-bash">webc proto --in api.proto --out src/proto_tables.c   # tables, from the file
+webc proto --in api.proto                            # the shape, without writing anything
+webc proto --in api.proto --out src/proto_tables.c --check   # is the table still the file's?</code></pre></div>
+<p>The generated file is one <code>WProtoField</code> table per message and one <code>WProtoEnum</code> per enum, with the <em>presence</em> of every field (<code>required</code>/<code>optional</code>/<code>repeated</code>/singular) carried into the table — because an absent optional int64 and one sent as zero are different messages, and a decoder that substitutes a default accepts what the server rejects. <code>include/webc/proto.h</code> is the reader, and it is bounded: every step checks the end of the buffer before reading one byte, so half a length from a peer is a <code>false</code>, not a walk into the next allocation.</p>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">WPReader r = wc_pb_reader(buf, len);
+WProtoFieldValue fv;
+while (wc_pb_next(&amp;r, &amp;fv)) {
+  const WProtoField *f = wc_pb_field(&amp;ProtoOASpotEvent_msg, fv.num);
+  if (!f) continue;                                   // unknown: skipped, never guessed
+  if (f-&gt;kind == WC_PB_KIND_I64) trendbar = (i64)fv.raw;
+  if (f-&gt;kind == WC_PB_KIND_TEXT) wc_pb_text(a, &amp;fv, &amp;name);
+}</code></pre></div>
+<p><strong>The table knows where it came from.</strong> Its first lines carry <code>// webc:proto api.proto sha256:…</code>, and <code>webc check</code> recomputes the hash of the file on disk: a <code>.proto</code> that moved one field number is a failed check with the command that fixes it, not a decoder that quietly drops a field. That is the migrations drift gate (§9b), applied to descriptors.</p>
+<p>Not here, on purpose: a wasm codec generator, <code>Any</code>, services, and JSON mapping. This is the arithmetic, and only the arithmetic.</p>
+<h2 id="reserved">14g3. The names the framework already owns<a class="h-anchor" href="#reserved" aria-label="Link to this section">#</a></h2>
+<p>A framework macro is a name an app may <em>call</em> and may not <em>define</em>: <code>static void render(void)</code> reads to the compiler as a call to <code>render(Response*, …)</code>, and the error points at <code>include/webc/http.h</code> and never at the line that took the name. The same trap waits in <code>bind</code>, <code>select</code>, <code>page</code>, <code>text</code>, <code>el</code>, <code>mount</code> and <code>action</code>.</p>
+<p>The list is not prose — it is generated from the headers, so it cannot rot:</p>
+<div class="code" data-lang="bash"><div class="code__bar"><span class="code__lang">bash</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-bash">webc lint --reserved     # every function-like macro, its header, and what it expands to
+webc lint                # …and a definition of one of those names is an error, at the line</code></pre></div>
+<p><code>skills/webc/references/reserved.md</code> is that table, rebuilt by <code>make skill</code>. The lint rule fires on a <em>definition</em> or a prototype, never on a call — calling the macro is what the macro is for — and the fix is a rename (<code>draw</code>, <code>render_page</code>, <code>render_html</code>) or an <code>#undef</code> when the shadowing is deliberate.</p>
 <h2 id="agents">14g. Working with agents<a class="h-anchor" href="#agents" aria-label="Link to this section">#</a></h2>
 <p>Three surfaces, and each is authoritative for a different thing. The rule that keeps them from disagreeing: <strong>a contract is written once and the other two are generated from it or call it.</strong></p>
 <div class="table-wrap"><table><thead><tr><th>Surface</th><th>Authoritative for</th><th>Kept honest by</th></tr></thead><tbody><tr><td><code>docs/reference.md</code>, the site guides</td><td>what is true</td><td>review; <code>webc lint --all</code> over the docs</td></tr><tr><td><code>skills/webc/</code></td><td>what to <em>do</em>, and where to read</td><td><code>make skill-check</code>: regenerated from the docs</td></tr><tr><td><code>AGENTS.md</code> (scaffold and repo root)</td><td>the gate to run, and the four mistakes to avoid</td><td><code>webc lint --all</code>; a scaffold test builds and checks every template</td></tr><tr><td><code>webc mcp</code></td><td>the same answers as data</td><td><code>make mcp</code>: a scripted session, asserted</td></tr></tbody></table></div>
@@ -401,6 +423,8 @@ webc lsp --bench                          what one request costs</code></pre></d
 <li class="toc__l2"><a href="#lsp">14d. The language server</a></li>
 <li class="toc__l2"><a href="#vscode">14e. The VS Code extension</a></li>
 <li class="toc__l2"><a href="#mcp">14f. The MCP server</a></li>
+<li class="toc__l2"><a href="#proto">14g2. webc proto: field numbers that are generated, not copied</a></li>
+<li class="toc__l2"><a href="#reserved">14g3. The names the framework already owns</a></li>
 <li class="toc__l2"><a href="#agents">14g. Working with agents</a></li>
 </ul></aside></div>
 </div>

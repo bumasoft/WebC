@@ -875,4 +875,58 @@ framework's own defaults use ten of the thirty-two (`compress`, `dev`, `request_
 `headers`, `logging`, `recover`, `web-assets`, `static` twice, `document`, and `not_found`
 when `webc.json` names a file), so an app registers into an empty argument, not a race.
 
+
+An HTTP call to a URL is `http_get` (§9f). A call to a protocol of your own — a broker socket,
+an SMTP relay, a line protocol on a port — is `webc/net.h`, and it is four names:
+
+```c
+char err[256] = {0};
+WNet s = wc_dial("example.com", 443, err, sizeof err);
+if (!net_ok(s)) return fail(502, "dial_failed", "%s", err);
+if (!wc_dial_tls(&s, "example.com", nullptr, err, sizeof err))     // verify chain + name
+  return fail(502, "tls_failed", "%s", err);
+wc_write_all(&s, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", 38);
+char buf[4096];
+i64 n;
+while ((n = wc_read(&s, buf, sizeof buf)) > 0) fwrite(buf, 1, (size_t)n, stdout);
+wc_net_close(&s);
+```
+
+`wc_dial` connects on a non-blocking socket and parks the green thread instead of blocking a
+worker; `wc_dial_tls` hands the socket to OpenSSL and refuses a certificate that is untrusted
+or that does not name the host (`ca_file` = null means the system store — the third argument to
+`main` in `examples/tlsclient` is a private CA); `wc_read`/`wc_write` are the layered IO, with
+the `WANT_READ`/`WANT_WRITE` retries inside where they belong. **Before this existed** the dial
+was `static` in `src/client.c` and every app that needed it wrote its own, and got the waits
+wrong in the same place.
+
+**TLS is a build feature and a project asks for it in `webc.json`:**
+
+```json
+"tls": "openssl"
+```
+
+The framework installs the *stub* library by default — "lightweight" has to be true of the
+binary an app ships, and most deployments terminate TLS at a proxy. A project that sets `tls`
+links the second library instead, and the two commands that make it exist are one:
+
+```sh
+make WEBC_TLS=openssl install      # in the WebC checkout: build/tls/libwebc.a
+webc doctor                        # → tls  openssl
+```
+
+Three failures, three sentences, and none of them is an undefined `SSL_*` symbol:
+
+- `"tls": "openssl"` and no TLS library → *this project asks for TLS ("tls": "openssl") and the
+  TLS library is not installed: make WEBC_TLS=openssl install*.
+- `tls_*`/`wc_dial_tls` in the code and no `tls` key → `webc check` fails the project, naming
+  the line and the key: the call links against the stubs and fails at run time otherwise.
+- `"tls": "…"` naming a backend that is not `openssl` → the build says so, rather than ignoring
+  a typo in the one key whose absence is invisible.
+
+The server half answers HTTPS on the same socket it would otherwise speak plain HTTP on
+(`WebcOptions{.tls_cert, .tls_key}`); a build without the feature refuses to start rather than
+serving plaintext to a client that asked for TLS. `make tls-test` is the gate: a throwaway
+certificate, a real HTTPS server, `curl`, and `examples/tlsclient` as the client half.
+
 ---

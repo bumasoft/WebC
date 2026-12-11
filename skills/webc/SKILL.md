@@ -67,6 +67,7 @@ list of line numbers — read that span.
 | logging, metrics, limits, deploying | `references/ops-and-deploy.md` |
 | a command, the language server, the MCP server | `references/cli.md` |
 | "why does the compiler say that?" / a retired spelling | `references/traps.md` |
+| "my function will not compile" / is this name mine? | `references/reserved.md` |
 
 Every section of `docs/reference.md` is quoted by exactly one leaf — `make skill-check` fails
 when one is not — so a leaf is the answer, and this directory is the whole book for the work

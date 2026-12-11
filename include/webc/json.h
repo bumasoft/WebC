@@ -127,9 +127,9 @@ JVal  *json_get(JVal *obj, const char *key);
 JVal  *json_get_str(JVal *obj, str key);
 JVal  *json_at(JVal *arr, i32 i);
 str    json_kind_name(JKind k);
-bool   json_as_i64(JVal *v, i64 *out);
-bool   json_as_f64(JVal *v, f64 *out);
-bool   json_as_bool(JVal *v, bool *out);
+bool   json_as_i64(JVal *v, i64 *out) wc_nonnull(2);
+bool   json_as_f64(JVal *v, f64 *out) wc_nonnull(2);
+bool   json_as_bool(JVal *v, bool *out) wc_nonnull(2);
 str    json_as_str(JVal *v);           // empty str when not a string
 
 #endif // WEBC_JSON_H

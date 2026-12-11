@@ -173,7 +173,7 @@ void webc_route_add_named(const char *method, const char *pattern, const char *n
 void webc_use(WMiddleware mw);
 void webc_use_reset(void);
 i32 webc_route_count(void);
-void webc_routes_dump(FILE *out);
+void webc_routes_dump(FILE *out) wc_nonnull(1);
 
 // A `use(...)` chain is built from these constructors; each takes its config by
 // pointer so the options stay readable at the call site.
@@ -354,7 +354,7 @@ i32 router_count(WRouter *r);
 void router_name(WRouter *r, const char *name, const char *method, const char *pattern);
 const char *router_pattern_for(WRouter *r, str name);
 i32 router_named_count(WRouter *r);
-void router_named_dump(WRouter *r, FILE *out);
+void router_named_dump(WRouter *r, FILE *out) wc_nonnull(2);
 
 // ---------------------------------------------------------------- request
 
@@ -403,7 +403,7 @@ Text req_param_text(Request *r, const char *name);
 
 // Typed extractors: the model descriptor parses the body straight into the
 // struct, so the same declaration serves the server and the frontend form.
-WErrRes webc_body_into(void *out, size_t size, const WModel *m, bool as_form);
+WErrRes webc_body_into(void *out, size_t size, const WModel *m, bool as_form) wc_nonnull(1);
 Response webc_body_error(WErrRes e);
 #define TRY_BODY(T_, var_)                                                                         \
   T_ var_;                                                                                         \
@@ -757,7 +757,7 @@ WEBC_MODEL_INTERNAL(RowId)
 // of failing the request, and it leaves every field that failed on the request, so the
 // form a handler re-renders says what was wrong even when the handler returned before
 // `form_submit()` ever ran.
-bool wc_body_try_impl(void *out, size_t size, const WModel *m, bool form);
+bool wc_body_try_impl(void *out, size_t size, const WModel *m, bool form) wc_nonnull(1);
 Text wc_body_error(void);
 // The same failure as data: which field, and of what kind. The framework knows both
 // (model_validate records the field with the message), so a form does not have to
@@ -980,7 +980,7 @@ int webc_boot_diagnostics(void);
 // Compare the models with the tables that exist; prints and returns true when they
 // agree. `webc doctor --schema` and `webc check` both land here.
 struct WDB;
-bool webc_schema_report(struct WDB *db, FILE *out);
+bool webc_schema_report(struct WDB *db, FILE *out) wc_nonnull(2);
 // The semantic half of the schema stage: one instance per model, written through the
 // real insert path into a scratch database and read back by the key the insert returned.
 // `webc check` runs it beside the report; the probe's own test runs it directly.
@@ -993,8 +993,8 @@ struct Buf;
 i32 webc_schema_plan(struct WDB *db, struct Buf *plan);
 // One registered model as JSON, for `webc scaffold`: the descriptor is the truth a code
 // generator needs, and it only exists inside the running app.
-bool webc_model_dump(const char *name, FILE *out);
-bool webc_schema_diff(struct WDB *db, FILE *out);
+bool webc_model_dump(const char *name, FILE *out) wc_nonnull(2);
+bool webc_schema_diff(struct WDB *db, FILE *out) wc_nonnull(2);
 // Seed one model from a JSON array of objects. Only when the table is empty, unless
 // `reset`. Returns the rows inserted.
 i32 seed_from_json(const WModel *m, const char *path);
@@ -1074,7 +1074,7 @@ typedef struct WsFrame {
   bool fin;
 } WsFrame;
 
-bool ws_recv(i32 fd, WsFrame *out, i32 timeout_ms);
-i32 webc_global_middleware(WMiddleware *out, i32 max);
+bool ws_recv(i32 fd, WsFrame *out, i32 timeout_ms) wc_opt_out(2);
+i32 webc_global_middleware(WMiddleware *out, i32 max) wc_nonnull(1);
 
 #endif // WEBC_HTTP_H

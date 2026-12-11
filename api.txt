@@ -1,9 +1,20 @@
-# webc api — 1977 names, 1113 macros, 864 prototypes, 59 headers
-# of those, 273 are standard-library names (opt-in) and 1704 are core
+# webc api — 1999 names, 1122 macros, 877 prototypes, 61 headers
+# of those, 273 are standard-library names (opt-in) and 1726 are core
 # written by `webc api --write`, checked by `webc api` (P10's surface ratchet).
 # A name that leaves this file was deleted on purpose. A name that appears was
 # added — and adding one is the change the budget exists to make you think about.
-# Round 4 (dx spec §4) spent +9 names, all of them shapes a 6k-line port had written by
+# Round 4's second half spent +22 names (1999 total), and two of them came back rather than
+# arrived: `str_split` and `wc_json_path` were never gone, they were declared on a line with a
+# trailing comment, and `webc api` counts declarations that end the line — the same shape that
+# once hid `fmt` (see below). The comments moved above their declarations.
+# WEBC_JSON + doc_json_write/doc_read_val (a reply is one object in a body that says more
+# around it, not a hand-written jw_obj chain), wc_nonnull/wc_opt_out (an out-parameter that
+# says whether it is required), WNet + wc_dial/wc_dial_tls/wc_read/wc_write/wc_write_all/
+# wc_net_close (dial → handshake → framed IO, which every app that speaks its own protocol
+# had re-derived), and the protobuf tables: WPReader/WProtoField/WProtoMsg/WProtoEnum/
+# WProtoEnumVal/WProtoFieldValue + wc_pb_reader/wc_pb_next/wc_pb_field/wc_pb_f32/wc_pb_f64/
+# wc_pb_text (field numbers generated from the .proto, not copied by hand).
+# The first half of round 4 spent +9 names, all of them shapes a 6k-line port had written by
 # hand instead: VEC_FOREACH/VEC_FOREACH_I (a Vec is a value, and the hand loop read through
 # a pointer nobody set), task_arena/task_arena_reset (a task body's arena, and the one line
 # that makes a 250 ms loop step a scope), wring_init/push/pop/free (a bounded queue that
@@ -326,6 +337,9 @@ WC_JS1
 WC_JS2
 WC_JS3
 WC_JS4
+WC_JSON_CHK_ONE
+WC_JSON_CHK_ONE_I
+WC_JSON_HAS_SPELLING
 WC_JSON_MAX_DEPTH
 WC_JSON_ONE
 WC_JSON_SEL_2
@@ -733,6 +747,7 @@ WEBC_FE_H
 WEBC_HOST_H
 WEBC_HTTP_H
 WEBC_JOB
+WEBC_JSON
 WEBC_JSON_H
 WEBC_JS_H
 WEBC_KINDS_H
@@ -748,9 +763,11 @@ WEBC_MODEL_ROUTE
 WEBC_MODEL_TABLE
 WEBC_MULTIPART_H
 WEBC_MUTEX_INIT
+WEBC_NET_H
 WEBC_ONCE_INIT
 WEBC_PAGE_H
 WEBC_PP_H
+WEBC_PROTO_H
 WEBC_REACT_H
 WEBC_RELATIONS_H
 WEBC_ROW
@@ -986,6 +1003,7 @@ dnd_over
 dnd_position
 dnd_row
 dnd_take
+doc_json_write
 doc_write
 drawer
 dur_ms
@@ -1205,6 +1223,7 @@ model_from_form
 model_from_json
 model_from_json_depth
 model_from_json_val
+model_from_multipart
 model_from_row
 model_from_row_dup
 model_json_write
@@ -1256,6 +1275,7 @@ name
 name_from_slug
 named
 named_field
+net_ok
 no_kids
 nocache
 not_found
@@ -1510,6 +1530,7 @@ str_cmp
 str_contains
 str_dup
 str_eq
+str_eq_c
 str_fmt
 str_from_f64
 str_from_i64
@@ -1680,6 +1701,7 @@ wc_client_type
 wc_crash_init
 wc_csv_header_text
 wc_csv_row_text
+wc_dial
 wc_dur_ms
 wc_dur_secs
 wc_el_open
@@ -1758,7 +1780,9 @@ wc_mount_clear
 wc_mount_ctx
 wc_mount_run
 wc_named_field
+wc_net_close
 wc_node_by_id
+wc_nonnull
 wc_not_modified
 wc_note_interaction
 wc_on
@@ -1768,12 +1792,18 @@ wc_on_key
 wc_on_mount
 wc_on_nav
 wc_on_ready
+wc_opt_out
 wc_own_depth
 wc_own_restore
 wc_page_auto
 wc_panic_message
 wc_parse_iso_ms
 wc_partial
+wc_pb_f32
+wc_pb_f64
+wc_pb_field
+wc_pb_next
+wc_pb_text
 wc_portal_open
 wc_prefetch
 wc_prop_str
@@ -1783,6 +1813,7 @@ wc_prose_with
 wc_rate_mw_fn
 wc_rate_reset
 wc_raw_static
+wc_read
 wc_ref
 wc_ref_clear
 wc_ref_epoch
@@ -1848,6 +1879,8 @@ wc_url_for
 wc_url_from
 wc_url_register
 wc_vec_key
+wc_write
+wc_write_all
 wchan_cap
 wchan_close
 wchan_closed

@@ -37,7 +37,7 @@ void wtask_wait(void);       // block until every task has finished
 void wtask_shutdown(void);
 i32  wtask_threads(void);
 // The worker OS threads (as pthread_t values), for the profiler.
-i32  wtask_os_threads(void **out, i32 max);
+i32  wtask_os_threads(void **out, i32 max) wc_nonnull(1);
 bool wtask_this_thread_busy(void); // the profiler skips idle workers
 // Scheduler counters, for /debug/sched and the scale benchmark: turns, idle entries,
 // polls, wakeups, steals and mutex operations. A worker count that raises "polls per
@@ -47,7 +47,7 @@ typedef struct WTaskStats {
   i32 procs;
 } WTaskStats;
 
-void wtask_stats(WTaskStats *out);
+void wtask_stats(WTaskStats *out) wc_opt_out(1);
 
 // WC_LOCK_HIST: the hottest g_lock() call sites, by __LINE__. A single mutex that a request
 // takes fourteen times is not a mystery to be reasoned about — it is a number to be read.
@@ -69,9 +69,9 @@ void fd_park_counts(long *rd, long *wr);
 
 i32  wtask_live(void);                 // live (not dead) tasks
 u64  wtask_spawned(void);
-void wtask_dump(FILE *out);
+void wtask_dump(FILE *out) wc_nonnull(1);
 // Same, but never blocks: reports a wedged scheduler lock instead of waiting.
-void wtask_dump_safe(FILE *out);
+void wtask_dump_safe(FILE *out) wc_nonnull(1);
 
 // Task-local storage: `webc_req_bind` and friends hang the current request
 // here, not on the OS thread — many tasks share a thread, and a thread-local
@@ -159,17 +159,17 @@ void for_par_step(i32 lo, i32 hi, void (*step)(i32 index, void *ctx), void *ctx)
 
 WChan *wchan_new(size_t elem, i32 cap);
 bool   wchan_send(WChan *c, const void *v);     // false when the channel is closed
-bool   wchan_recv(WChan *c, void *out);         // false when closed and drained
+bool   wchan_recv(WChan *c, void *out) wc_nonnull(2);  // false when closed and drained
 bool   wchan_try_send(WChan *c, const void *v);
 size_t wchan_elem(WChan *c);
 // The typed forms behind chan_send()/chan_recv(): same behaviour, but a size
 // mismatch is a named panic instead of reading a value out of another type's
 // bytes (which is how a Chan(str) misuse would otherwise present).
 bool   wchan_send_typed(WChan *c, const void *v, size_t elem);
-bool   wchan_recv_typed(WChan *c, void *out, size_t elem);
+bool   wchan_recv_typed(WChan *c, void *out, size_t elem) wc_nonnull(2);
 bool   wchan_try_send_typed(WChan *c, const void *v, size_t elem);
-bool   wchan_try_recv_typed(WChan *c, void *out, size_t elem);
-bool   wchan_try_recv(WChan *c, void *out);
+bool   wchan_try_recv_typed(WChan *c, void *out, size_t elem) wc_nonnull(2);
+bool   wchan_try_recv(WChan *c, void *out) wc_nonnull(2);
 void   wchan_close(WChan *c);
 bool   wchan_closed(WChan *c);
 i32    wchan_len(WChan *c);
@@ -313,7 +313,7 @@ i64   wfd_write(i32 fd, const void *buf, size_t n);
 // stream, where the peer is a tab that may already be closed (dx spec 3.20). A caller that
 // passes a deadline gets `-1` when the bytes could not land in time.
 i64   wfd_write_deadline(i32 fd, const void *buf, size_t n, i64 deadline_ms);
-bool  wfd_accept(i32 lfd, i32 *out);
+bool  wfd_accept(i32 lfd, i32 *out) wc_nonnull(2);
 // Wake every task parked on `fd`. Call it before closing an fd another task may be
 // waiting on: the kernel drops the kqueue registration silently, so the waiter would
 // otherwise never be woken — and `wtask_shutdown()` waits for it forever.

@@ -18,6 +18,7 @@
 #define WEBC_NO_SELECT_MACRO 1 // sys/select.h's select() vs the `select` statement
 #include <webc/task.h>
 #include <webc/tls.h>
+#include <webc/net.h>
 
 static bool ieq(str a, const char *b) {
   size_t n = strlen(b);
@@ -87,39 +88,14 @@ static bool parse_url(Arena *a, const char *url, Url *out) {
   return true;
 }
 
-// A TCP connection, with the green-thread wait instead of a blocking connect.
+// The dial lives in src/net.c now (`wc_dial`, dx spec 4.3): every app that speaks its own
+// protocol needs the same green-thread connect, and two copies of it is one too many.
 static i32 dial(const char *host, const char *port, i32 timeout_ms, char *err, size_t errcap) {
-  struct addrinfo hints = {0}, *res = nullptr;
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  i32 rc = getaddrinfo(host, port, &hints, &res);
-  if (rc != 0 || !res) {
-    snprintf(err, errcap, "cannot resolve %s: %s", host, gai_strerror(rc));
-    return -1;
-  }
-  i32 fd = -1;
-  for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-    fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-    if (fd < 0) continue;
-    wfd_nonblock(fd);
-    i32 one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-    i32 c = connect(fd, ai->ai_addr, ai->ai_addrlen);
-    if (c == 0) break;
-    if (!wfd_wait(fd, true, timeout_ms)) {
-      wfd_close(fd);
-      fd = -1;
-      continue;
-    }
-    i32 soerr = 0;
-    socklen_t len = sizeof soerr;
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 && soerr == 0) break;
-    wfd_close(fd);
-    fd = -1;
-  }
-  freeaddrinfo(res);
-  if (fd < 0) snprintf(err, errcap, "cannot connect to %s:%s", host, port);
-  return fd;
+  (void)timeout_ms;
+  WNet s = wc_dial(host, atoi(port), err, errcap);
+  if (s.fd < 0) return -1;
+  wfd_nonblock(s.fd);
+  return s.fd;
 }
 
 WErrRes http_do(Arena *a, WClient c, WRespC *out) {

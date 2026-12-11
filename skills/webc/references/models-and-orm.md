@@ -8,7 +8,7 @@ generated and never edited.
 - line 8: guide `website/src/content/guides/models.md`
 - line 340: guide `website/src/content/guides/orm.md`
 - line 780: `docs/reference.md` — 4. Models
-- line 998: `docs/reference.md` — 9. Database
+- line 1025: `docs/reference.md` — 9. Database
 
 ---
 
@@ -945,6 +945,33 @@ Field types may be models, vectors of models, vectors of scalars, enums (by name
 or the scalar kinds — everything the model codec checks applies. On the client, a
 document arrives through a **store** (§11b): `WStore` owns the two generations a
 streaming page needs, and `wc_doc_join()` links relations (below) after a read.
+
+**A reply is a `WEBC_JSON`.** A document is the whole shape a live page sends; a command's
+answer is three or four fields, and writing it by hand is a chain of
+`jw_obj_begin`/`jw_kv_str`/`jw_obj_end` — the boilerplate the framework exists to remove, and
+the place a field is forgotten:
+
+```c
+WEBC_JSON(AwReply, (ok, bool), (message, Text), (rev, i64))
+
+JsonWriter w;                       // …inside a handler that has more to say
+jw_init(&w, arena, 128);
+jw_obj_begin(&w);
+jw_kv_str(&w, "command", cmd);
+jw_key(&w, "reply");
+AwReply_write(&w, &reply);          // {"ok":true,"message":"sent","rev":41}
+jw_obj_end(&w);                     // → return text(200, jw_finish(&w));
+
+JParse p = json_parse(arena, body);  // …and the same shape on the way in
+AwReply in = {0};
+if (!AwReply_read(&p, &in)) return res_error(400, "bad_reply", "…");
+```
+
+Field order is the declaration's and the spelling is the codec's, so a member of a type with
+no JSON spelling stops the build and names itself: *`blob` of type Bytes has no JSON spelling
+— use a number, bool, str or Text, or write that key by hand with `jw_*`*. `AwReply_read`
+reads a tree you already parsed and takes its arena from the current request, so an absent
+member is the zero the app chose rather than a null in the body.
 
 **Relations inside a document.** `WEBC_MODEL_REF(Card, assignee, User, id)` declares
 the link as always; on the server `prefetch()` fills it in one query; on a client

@@ -23,5 +23,6 @@
 #include <webc/qcache.h>
 #include <webc/config.h>
 #include <webc/client.h>
+#include <webc/net.h>
 
 #endif // WEBC_SERVER_H

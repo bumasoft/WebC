@@ -4,7 +4,6 @@ include/webc/chart.h
 include/webc/client.h
 include/webc/client_test.h
 include/webc/config.h
-include/webc/core.h
 include/webc/crypto.h
 include/webc/csv.h
 include/webc/ctx.h
@@ -29,7 +28,6 @@ include/webc/live.h
 include/webc/log.h
 include/webc/mail.h
 include/webc/map.h
-include/webc/model.h
 include/webc/motion.h
 include/webc/multipart.h
 include/webc/overlay.h
@@ -82,7 +80,6 @@ src/live.c
 src/log.c
 src/mail.c
 src/middleware.c
-src/model.c
 src/multipart.c
 src/profile.c
 src/prose.c
@@ -118,7 +115,6 @@ tools/webc/explain.c
 tools/webc/facts.c
 tools/webc/lsp.c
 tools/webc/lspx.c
-tools/webc/main.c
 tools/webc/mcp.c
 tools/webc/prefix.c
 tools/webc/tty.c

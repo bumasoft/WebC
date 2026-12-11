@@ -226,6 +226,21 @@ str  j = BoardDoc_write(a, &amp;d);        // both directions generated; the fie
 bool ok = BoardDoc_read(a, j, &amp;out);   // are checked by the compiler, so a new
                                       // field is one edit, not five</code></pre></div>
 <p>Field types may be models, vectors of models, vectors of scalars, enums (by name) or the scalar kinds — everything the model codec checks applies. On the client, a document arrives through a <strong>store</strong> (§11b): <code>WStore</code> owns the two generations a streaming page needs, and <code>wc_doc_join()</code> links relations (below) after a read.</p>
+<p><strong>A reply is a <code>WEBC_JSON</code>.</strong> A document is the whole shape a live page sends; a command's answer is three or four fields, and writing it by hand is a chain of <code>jw_obj_begin</code>/<code>jw_kv_str</code>/<code>jw_obj_end</code> — the boilerplate the framework exists to remove, and the place a field is forgotten:</p>
+<div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">WEBC_JSON(AwReply, (ok, bool), (message, Text), (rev, i64))
+
+JsonWriter w;                       // …inside a handler that has more to say
+jw_init(&amp;w, arena, 128);
+jw_obj_begin(&amp;w);
+jw_kv_str(&amp;w, &quot;command&quot;, cmd);
+jw_key(&amp;w, &quot;reply&quot;);
+AwReply_write(&amp;w, &amp;reply);          // {&quot;ok&quot;:true,&quot;message&quot;:&quot;sent&quot;,&quot;rev&quot;:41}
+jw_obj_end(&amp;w);                     // → return text(200, jw_finish(&amp;w));
+
+JParse p = json_parse(arena, body);  // …and the same shape on the way in
+AwReply in = {0};
+if (!AwReply_read(&amp;p, &amp;in)) return res_error(400, &quot;bad_reply&quot;, &quot;…&quot;);</code></pre></div>
+<p>Field order is the declaration's and the spelling is the codec's, so a member of a type with no JSON spelling stops the build and names itself: <em><code>blob</code> of type Bytes has no JSON spelling — use a number, bool, str or Text, or write that key by hand with <code>jw_*</code></em>. <code>AwReply_read</code> reads a tree you already parsed and takes its arena from the current request, so an absent member is the zero the app chose rather than a null in the body.</p>
 <p><strong>Relations inside a document.</strong> <code>WEBC_MODEL_REF(Card, assignee, User, id)</code> declares the link as always; on the server <code>prefetch()</code> fills it in one query; on a client that decoded a document, the join is in-memory:</p>
 <div class="code" data-lang="c"><div class="code__bar"><span class="code__lang">c</span><button class="code__copy" type="button" data-copy aria-label="Copy code">Copy</button></div><pre><code class="lang-c">BoardDoc *d = store_read(&amp;room, json);
 wc_doc_join(store_arena(&amp;room), Card_modelof(), &amp;WC_VECDESC_VecCard, &amp;d-&gt;cards,

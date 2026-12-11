@@ -79,7 +79,10 @@ CLI_OBJ := $(patsubst tools/webc/%.c,$(BUILD)/obj/cli_%.o,$(CLI_SRC))
 # Every example is a real WebC project now: the CLI builds the halves from each
 # webc.json (hello included — it has a browser half for the greeting interaction).
 EXAMPLES :=
-CLI_EXAMPLES := hello todo accounts web js stdlib board refs
+# tlsclient is here for the reason web/js are: it needs a toolchain the default build does not
+# require (a TLS library, from `make WEBC_TLS=openssl`). `make all` skips it with a sentence
+# rather than stopping at it, and `make tls-test` is what proves it end to end.
+CLI_EXAMPLES := hello todo accounts web js stdlib board refs tlsclient
 TESTS    := $(patsubst tests/%.c,build/tests/%,$(wildcard tests/*_test.c))
 BENCHES  := $(patsubst bench/%.c,build/bench/%,$(filter-out bench/bench_load.c bench/cache.c,$(wildcard bench/*.c)))
 
@@ -151,6 +154,8 @@ $(addprefix example-,$(CLI_EXAMPLES)): example-%: $(CLI)
 	if ! ( cd examples/$* && ../../build/webc build >/dev/null 2>"$$log" ); then \
 	  if grep -q "needs wasi-sdk" "$$log"; then \
 	    echo "    skipped: this example has a browser half and wasi-sdk is not installed (README)"; \
+	  elif grep -q "TLS library is not installed" "$$log"; then \
+	    echo "    skipped: this example speaks TLS and no TLS library is installed (make WEBC_TLS=openssl)"; \
 	  else cat "$$log"; rm -f "$$log"; exit 1; fi; \
 	fi; rm -f "$$log"
 
@@ -559,7 +564,7 @@ tls-test: $(CLI)
 	trap "rm -rf $$dir" EXIT INT TERM; \
 	make WEBC_TLS=openssl build/tls/libwebc.a >/dev/null; \
 	openssl req -x509 -newkey rsa:2048 -keyout $$dir/key.pem -out $$dir/cert.pem -days 1 -nodes \
-	  -subj "/CN=localhost" >/dev/null 2>&1; \
+	  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" >/dev/null 2>&1; \
 	printf '#include <webc/server.h>\nGET("/") { return res_text(200, str_lit("secure hello")); }\nint main(void) { WebcOptions o = { .addr = "127.0.0.1:8443", .port = 8443, .tls_cert = "%s/cert.pem", .tls_key = "%s/key.pem" }; return webc_serve(&o); }\n' "$$dir" "$$dir" > $$dir/srv.c; \
 	cc -std=c23 -D_DARWIN_C_SOURCE=1 -D_GNU_SOURCE=1 -DWEBC_TLS_OPENSSL=1 -I include \
 	  $(OPENSSL_CFLAGS) $$dir/srv.c build/tls/libwebc.a -lpthread -lz -lsqlite3 \
@@ -573,7 +578,10 @@ tls-test: $(CLI)
 	code=$$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/); \
 	[ "$$code" = "200" ] || { echo "tls-test: status $$code"; exit 1; }; \
 	curl -s -o /dev/null --max-time 2 http://127.0.0.1:8443/ && { echo "tls-test: plaintext got an answer"; exit 1; } || true; \
-	echo "tls: all green"
+	( cd examples/tlsclient && ../../build/webc build >/dev/null ); \
+	out=$$(examples/tlsclient/.webc/tlsclient localhost 8443 $$dir/cert.pem 2>&1 || true); \
+	printf '%s' "$$out" | grep -q "secure hello" || { echo "tls-test: the client half said: $$out"; exit 1; }; \
+	echo "tls: all green (server, curl and examples/tlsclient)"
 
 # `make load` is the whole thing in one go: it builds examples/hello, serves it,
 # hammers it with keep-alive and one-request-per-connection load, and stops it

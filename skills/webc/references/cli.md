@@ -6,10 +6,10 @@ generated and never edited.
 
 ## What is in this file
 - line 10: `docs/reference.md` — 14. The CLI
-- line 446: `docs/reference.md` — 14d. The language server
-- line 509: `docs/reference.md` — 14e. The VS Code extension
-- line 541: `docs/reference.md` — 14f. The MCP server
-- line 598: `docs/reference.md` — 14g. Working with agents
+- line 502: `docs/reference.md` — 14d. The language server
+- line 565: `docs/reference.md` — 14e. The VS Code extension
+- line 597: `docs/reference.md` — 14f. The MCP server
+- line 654: `docs/reference.md` — 14g. Working with agents
 
 ---
 
@@ -376,6 +376,62 @@ Two knobs worth knowing: the dev server's own output goes to `.webc/mcp-dev.log`
 (stdout is the protocol channel and a stray banner corrupts every message after it), and
 `webc_dev` refuses to start over a build that does not compile — a serve that quietly
 serves the last good binary is the most confusing way to learn your change is broken.
+
+
+A vendor `.proto` is a thousand lines of message and enum, and the numbers in it are what a
+hand-written decoder gets wrong. A wrong number is not a crash — it is an empty struct that
+round-trips and a strategy that trades nothing.
+
+```sh
+webc proto --in api.proto --out src/proto_tables.c   # tables, from the file
+webc proto --in api.proto                            # the shape, without writing anything
+webc proto --in api.proto --out src/proto_tables.c --check   # is the table still the file's?
+```
+
+The generated file is one `WProtoField` table per message and one `WProtoEnum` per enum, with
+the *presence* of every field (`required`/`optional`/`repeated`/singular) carried into the
+table — because an absent optional int64 and one sent as zero are different messages, and a
+decoder that substitutes a default accepts what the server rejects. `include/webc/proto.h` is
+the reader, and it is bounded: every step checks the end of the buffer before reading one byte,
+so half a length from a peer is a `false`, not a walk into the next allocation.
+
+```c
+WPReader r = wc_pb_reader(buf, len);
+WProtoFieldValue fv;
+while (wc_pb_next(&r, &fv)) {
+  const WProtoField *f = wc_pb_field(&ProtoOASpotEvent_msg, fv.num);
+  if (!f) continue;                                   // unknown: skipped, never guessed
+  if (f->kind == WC_PB_KIND_I64) trendbar = (i64)fv.raw;
+  if (f->kind == WC_PB_KIND_TEXT) wc_pb_text(a, &fv, &name);
+}
+```
+
+**The table knows where it came from.** Its first lines carry
+`// webc:proto api.proto sha256:…`, and `webc check` recomputes the hash of the file on disk: a
+`.proto` that moved one field number is a failed check with the command that fixes it, not a
+decoder that quietly drops a field. That is the migrations drift gate (§9b), applied to
+descriptors.
+
+Not here, on purpose: a wasm codec generator, `Any`, services, and JSON mapping. This is the
+arithmetic, and only the arithmetic.
+
+
+A framework macro is a name an app may *call* and may not *define*: `static void render(void)`
+reads to the compiler as a call to `render(Response*, …)`, and the error points at
+`include/webc/http.h` and never at the line that took the name. The same trap waits in `bind`,
+`select`, `page`, `text`, `el`, `mount` and `action`.
+
+The list is not prose — it is generated from the headers, so it cannot rot:
+
+```sh
+webc lint --reserved     # every function-like macro, its header, and what it expands to
+webc lint                # …and a definition of one of those names is an error, at the line
+```
+
+`skills/webc/references/reserved.md` is that table, rebuilt by `make skill`. The lint rule fires
+on a *definition* or a prototype, never on a call — calling the macro is what the macro is for —
+and the fix is a rename (`draw`, `render_page`, `render_html`) or an `#undef` when the shadowing
+is deliberate.
 
 
 Three surfaces, and each is authoritative for a different thing. The rule that keeps

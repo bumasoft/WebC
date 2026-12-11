@@ -6,8 +6,8 @@ generated and never edited.
 
 ## What is in this file
 - line 10: `docs/reference.md` — 1. House rules
-- line 32: `docs/reference.md` — 2. Core
-- line 226: `docs/reference.md` — 3. Collections
+- line 38: `docs/reference.md` — 2. Core
+- line 232: `docs/reference.md` — 3. Collections
 
 ---
 
@@ -29,6 +29,12 @@ generated and never edited.
    header nor the framework — it reads as a bug in the app's own file. Prefer stems an app is
    unlikely to claim (`wc_*` for verbs, a namespace per module), and when a new name is
    generic enough to be tempting (`frame_free`, `node_add`, `run`), say so in the changelog.
+7. **An out-parameter says whether it is required.** Required is the default, and the header
+   spells it: `wc_nonnull(k)` makes a literal `nullptr` at the call site a `-Wnonnull` error
+   (`webc build` passes `-Werror=nonnull`), and `wc_opt_out(k)` marks the other kind — a
+   pointer the callee may ignore. A hand-written scanner drifted out of step with its callers
+   and dereferenced a null `u64 *out` (`SIGSEGV at 0`); the two macros make that a build
+   error instead. A scanner you write yourself should carry one of the two.
 
 ---
 

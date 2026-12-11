@@ -114,7 +114,7 @@ include/webc/     the framework headers (core, vec, map, model, json, react, dom
                   richtext, …)
 src/              the framework implementation
 tools/webc/       the CLI
-examples/         hello, todo (server + no-JS forms), accounts (auth + sessions), web (client-only wasm), js (the interop seam), stdlib (the shelf in one page), board (a kanban built from the shelf, server + live + drag), minimal (bundle floor)
+examples/         hello, todo (server + no-JS forms), accounts (auth + sessions), web (client-only wasm), js (the interop seam), stdlib (the shelf in one page), board (a kanban built from the shelf, server + live + drag), tlsclient (an outbound TLS connection, and `make tls-test`'s client half), minimal (bundle floor)
 tests/            the test suites (`webc test`), including the language server's
                   recorded sessions and the cross-driver parity suite
 bench/            micro-benchmarks (`make bench`), socket load (`make load`)

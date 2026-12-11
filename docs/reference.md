@@ -41,6 +41,12 @@ Contents
    header nor the framework — it reads as a bug in the app's own file. Prefer stems an app is
    unlikely to claim (`wc_*` for verbs, a namespace per module), and when a new name is
    generic enough to be tempting (`frame_free`, `node_add`, `run`), say so in the changelog.
+7. **An out-parameter says whether it is required.** Required is the default, and the header
+   spells it: `wc_nonnull(k)` makes a literal `nullptr` at the call site a `-Wnonnull` error
+   (`webc build` passes `-Werror=nonnull`), and `wc_opt_out(k)` marks the other kind — a
+   pointer the callee may ignore. A hand-written scanner drifted out of step with its callers
+   and dereferenced a null `u64 *out` (`SIGSEGV at 0`); the two macros make that a build
+   error instead. A scanner you write yourself should carry one of the two.
 
 ---
 
@@ -491,6 +497,33 @@ Field types may be models, vectors of models, vectors of scalars, enums (by name
 or the scalar kinds — everything the model codec checks applies. On the client, a
 document arrives through a **store** (§11b): `WStore` owns the two generations a
 streaming page needs, and `wc_doc_join()` links relations (below) after a read.
+
+**A reply is a `WEBC_JSON`.** A document is the whole shape a live page sends; a command's
+answer is three or four fields, and writing it by hand is a chain of
+`jw_obj_begin`/`jw_kv_str`/`jw_obj_end` — the boilerplate the framework exists to remove, and
+the place a field is forgotten:
+
+```c
+WEBC_JSON(AwReply, (ok, bool), (message, Text), (rev, i64))
+
+JsonWriter w;                       // …inside a handler that has more to say
+jw_init(&w, arena, 128);
+jw_obj_begin(&w);
+jw_kv_str(&w, "command", cmd);
+jw_key(&w, "reply");
+AwReply_write(&w, &reply);          // {"ok":true,"message":"sent","rev":41}
+jw_obj_end(&w);                     // → return text(200, jw_finish(&w));
+
+JParse p = json_parse(arena, body);  // …and the same shape on the way in
+AwReply in = {0};
+if (!AwReply_read(&p, &in)) return res_error(400, "bad_reply", "…");
+```
+
+Field order is the declaration's and the spelling is the codec's, so a member of a type with
+no JSON spelling stops the build and names itself: *`blob` of type Bytes has no JSON spelling
+— use a number, bool, str or Text, or write that key by hand with `jw_*`*. `AwReply_read`
+reads a tree you already parsed and takes its arena from the current request, so an absent
+member is the zero the app chose rather than a null in the body.
 
 **Relations inside a document.** `WEBC_MODEL_REF(Card, assignee, User, id)` declares
 the link as always; on the server `prefetch()` fills it in one query; on a client
@@ -1313,6 +1346,61 @@ the limit prints one line naming `WC_MW_MAX` instead of dropping the extra one. 
 framework's own defaults use ten of the thirty-two (`compress`, `dev`, `request_id`,
 `headers`, `logging`, `recover`, `web-assets`, `static` twice, `document`, and `not_found`
 when `webc.json` names a file), so an app registers into an empty argument, not a race.
+
+### <a name="tls"></a>8h. An outbound connection, and TLS as a project feature
+
+An HTTP call to a URL is `http_get` (§9f). A call to a protocol of your own — a broker socket,
+an SMTP relay, a line protocol on a port — is `webc/net.h`, and it is four names:
+
+```c
+char err[256] = {0};
+WNet s = wc_dial("example.com", 443, err, sizeof err);
+if (!net_ok(s)) return fail(502, "dial_failed", "%s", err);
+if (!wc_dial_tls(&s, "example.com", nullptr, err, sizeof err))     // verify chain + name
+  return fail(502, "tls_failed", "%s", err);
+wc_write_all(&s, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", 38);
+char buf[4096];
+i64 n;
+while ((n = wc_read(&s, buf, sizeof buf)) > 0) fwrite(buf, 1, (size_t)n, stdout);
+wc_net_close(&s);
+```
+
+`wc_dial` connects on a non-blocking socket and parks the green thread instead of blocking a
+worker; `wc_dial_tls` hands the socket to OpenSSL and refuses a certificate that is untrusted
+or that does not name the host (`ca_file` = null means the system store — the third argument to
+`main` in `examples/tlsclient` is a private CA); `wc_read`/`wc_write` are the layered IO, with
+the `WANT_READ`/`WANT_WRITE` retries inside where they belong. **Before this existed** the dial
+was `static` in `src/client.c` and every app that needed it wrote its own, and got the waits
+wrong in the same place.
+
+**TLS is a build feature and a project asks for it in `webc.json`:**
+
+```json
+"tls": "openssl"
+```
+
+The framework installs the *stub* library by default — "lightweight" has to be true of the
+binary an app ships, and most deployments terminate TLS at a proxy. A project that sets `tls`
+links the second library instead, and the two commands that make it exist are one:
+
+```sh
+make WEBC_TLS=openssl install      # in the WebC checkout: build/tls/libwebc.a
+webc doctor                        # → tls  openssl
+```
+
+Three failures, three sentences, and none of them is an undefined `SSL_*` symbol:
+
+- `"tls": "openssl"` and no TLS library → *this project asks for TLS ("tls": "openssl") and the
+  TLS library is not installed: make WEBC_TLS=openssl install*.
+- `tls_*`/`wc_dial_tls` in the code and no `tls` key → `webc check` fails the project, naming
+  the line and the key: the call links against the stubs and fails at run time otherwise.
+- `"tls": "…"` naming a backend that is not `openssl` → the build says so, rather than ignoring
+  a typo in the one key whose absence is invisible.
+
+The server half answers HTTPS on the same socket it would otherwise speak plain HTTP on
+(`WebcOptions{.tls_cert, .tls_key}`); a build without the feature refuses to start rather than
+serving plaintext to a client that asked for TLS. `make tls-test` is the gate: a throwaway
+certificate, a real HTTPS server, `curl`, and `examples/tlsclient` as the client half.
 
 ---
 
@@ -3976,6 +4064,7 @@ is relative to the file that writes it.
 | `boot` | object | the page shell: `title`, `lang`, `icon`, `css`, `el`, `portal`, `data`, `wasm`, `hydrate`, `inline`, `html` |
 | `csp` | object | the Content-Security-Policy: `img_src` (a list, default `'self' data:`), `script_src` (a list, default `'self'` + the page's nonce), `no_default` (the app writes the header itself) |
 | `not_found` | string | an HTML file a browser gets for a URL nobody routed, e.g. `public/404.html` |
+| `tls` | string | `"openssl"` builds and links a TLS half (`make WEBC_TLS=openssl install`); absent or `"off"` is the default, and §8h is the whole story |
 | `allow_schema_drift` | bool | let `webc check`'s schema stage pass when the database is deliberately ahead of the models (§9b) |
 | `lint` | object | `exempt`: up to 16 path suffixes `webc lint --all` leaves alone (§13g) |
 
@@ -4422,6 +4511,64 @@ Two knobs worth knowing: the dev server's own output goes to `.webc/mcp-dev.log`
 (stdout is the protocol channel and a stray banner corrupts every message after it), and
 `webc_dev` refuses to start over a build that does not compile — a serve that quietly
 serves the last good binary is the most confusing way to learn your change is broken.
+
+### <a name="proto"></a>14g2. `webc proto`: field numbers that are generated, not copied
+
+A vendor `.proto` is a thousand lines of message and enum, and the numbers in it are what a
+hand-written decoder gets wrong. A wrong number is not a crash — it is an empty struct that
+round-trips and a strategy that trades nothing.
+
+```sh
+webc proto --in api.proto --out src/proto_tables.c   # tables, from the file
+webc proto --in api.proto                            # the shape, without writing anything
+webc proto --in api.proto --out src/proto_tables.c --check   # is the table still the file's?
+```
+
+The generated file is one `WProtoField` table per message and one `WProtoEnum` per enum, with
+the *presence* of every field (`required`/`optional`/`repeated`/singular) carried into the
+table — because an absent optional int64 and one sent as zero are different messages, and a
+decoder that substitutes a default accepts what the server rejects. `include/webc/proto.h` is
+the reader, and it is bounded: every step checks the end of the buffer before reading one byte,
+so half a length from a peer is a `false`, not a walk into the next allocation.
+
+```c
+WPReader r = wc_pb_reader(buf, len);
+WProtoFieldValue fv;
+while (wc_pb_next(&r, &fv)) {
+  const WProtoField *f = wc_pb_field(&ProtoOASpotEvent_msg, fv.num);
+  if (!f) continue;                                   // unknown: skipped, never guessed
+  if (f->kind == WC_PB_KIND_I64) trendbar = (i64)fv.raw;
+  if (f->kind == WC_PB_KIND_TEXT) wc_pb_text(a, &fv, &name);
+}
+```
+
+**The table knows where it came from.** Its first lines carry
+`// webc:proto api.proto sha256:…`, and `webc check` recomputes the hash of the file on disk: a
+`.proto` that moved one field number is a failed check with the command that fixes it, not a
+decoder that quietly drops a field. That is the migrations drift gate (§9b), applied to
+descriptors.
+
+Not here, on purpose: a wasm codec generator, `Any`, services, and JSON mapping. This is the
+arithmetic, and only the arithmetic.
+
+### <a name="reserved"></a>14g3. The names the framework already owns
+
+A framework macro is a name an app may *call* and may not *define*: `static void render(void)`
+reads to the compiler as a call to `render(Response*, …)`, and the error points at
+`include/webc/http.h` and never at the line that took the name. The same trap waits in `bind`,
+`select`, `page`, `text`, `el`, `mount` and `action`.
+
+The list is not prose — it is generated from the headers, so it cannot rot:
+
+```sh
+webc lint --reserved     # every function-like macro, its header, and what it expands to
+webc lint                # …and a definition of one of those names is an error, at the line
+```
+
+`skills/webc/references/reserved.md` is that table, rebuilt by `make skill`. The lint rule fires
+on a *definition* or a prototype, never on a call — calling the macro is what the macro is for —
+and the fix is a rename (`draw`, `render_page`, `render_html`) or an `#undef` when the shadowing
+is deliberate.
 
 ### <a name="agents"></a>14g. Working with agents
 

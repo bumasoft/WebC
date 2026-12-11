@@ -81,7 +81,48 @@ version may change the surface, and `api.txt` is the diff to read when it does.
   signals and its scroll and reconnects the streams; a client edit swaps the module under the
   page; a `webc.json` edit is the one that reloads the page.
 
+### Added (round 4, second half)
+
+- **`WEBC_JSON(T, (ok, bool), (message, Text), …)`** — the small struct a *route* answers with,
+  generating `T_write(JsonWriter*, …)` and `T_read(JParse*, …)`. Until now every reply was a
+  hand-written `jw_obj_begin`/`jw_kv_str`/`jw_obj_end` chain: the boilerplate the framework
+  exists to remove, and the place a field gets forgotten. A member whose type has no JSON
+  spelling stops the build and names itself. `doc_json_write`/`doc_read_val` are the same two
+  doors for a document nested inside a body that says more around it.
+- **`wc_nonnull(k)` / `wc_opt_out(k)`** — an out-parameter now says whether it is required, and
+  `webc build` compiles app sources with `-Werror=nonnull`, so `json_as_i64(v, nullptr)` is a
+  build error naming the parameter instead of a `SIGSEGV at 0` at run time. Every public
+  out-parameter is annotated; the ones that legitimately accept null (`str_split`, `ws_recv`,
+  `wtask_stats`, `wc_json_path`) say so with `wc_opt_out`.
+- **`include/webc/net.h`: an outbound connection in one call.** `WNet`, `wc_dial`,
+  `wc_dial_tls`, `wc_read`, `wc_write`, `wc_write_all`, `wc_net_close`. The composition
+  (dial → handshake → framed IO) was `static` inside `src/client.c`; every app that spoke its
+  own protocol re-derived it, and got the waits wrong the same way.
+- **TLS is a project feature**: `"tls": "openssl"` in `webc.json` links the TLS library and
+  compiles with the feature defined; `webc doctor` prints `tls: openssl` or `tls: off (…)`;
+  `webc check` fails a project whose code calls `tls_*`/`wc_dial_tls` without the key, naming
+  the key and the install command. `examples/tlsclient` is the 60-line recipe, and `make
+  tls-test` now runs it against its own throwaway certificate.
+- **`webc proto --in api.proto --out src/proto_tables.c`** — one table per message and per
+  enum, with each field's number, wire type, C kind and presence, generated from the `.proto`
+  instead of copied by hand. `include/webc/proto.h` is a bounded reader over it
+  (`wc_pb_reader`/`wc_pb_next`/`wc_pb_field`/`wc_pb_f32`/`wc_pb_f64`/`wc_pb_text`): half a
+  length from a peer is a `false`, not a walk into the next allocation. The generated file
+  carries its source's hash and `webc check` re-derives it, so a `.proto` that moved a field
+  number fails the check instead of silently dropping a field.
+- **`webc lint --reserved`** — every function-like macro the headers own (name, header,
+  expansion), and a lint rule that fails on a *definition* that takes one of those names
+  (`static void render(void)`), pointing at the line rather than at the header. Generated into
+  `skills/webc/references/reserved.md` from the same table, so the page cannot rot.
+
 ### Changed
+
+- **`webc check` names a live event the two halves spell differently.** The server publishes a
+  name (`live_join` → `"doc"`, `live_join_as` → its fourth argument), the client listens for
+  one (`live_connect`'s second), and no compiler sees both: a mismatch was a page that
+  connected, streamed and never drew. The wiring pass now compares them and prints both
+  spellings; `assets/webc.js` adds a one-per-process console warning for a stream that is open
+  and has drawn nothing for three seconds.
 
 - **A hooked `click` no longer cancels the browser's default on a native control** (D15).
   `label`, `summary`, `option`, `select` and a self-driven `input` (`checkbox`, `radio`) keep
